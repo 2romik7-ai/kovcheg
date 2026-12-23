@@ -19,6 +19,7 @@ label{color:var(--mut);font-size:14px;display:block;margin:8px 0 3px}
 header{display:flex;gap:10px;align-items:center;padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
 header h1{font-size:22px;margin:0 12px 0 0;letter-spacing:2px}
 .badge{background:var(--panel2);border-radius:20px;padding:4px 12px;color:var(--mut);font-size:14px}
+.badge.winready{background:#1d5c2e;color:#d6ffd9;font-weight:700}
 main{display:grid;grid-template-columns:300px 1fr 340px;gap:12px;padding:12px;height:calc(100vh - 70px)}
 .col{background:var(--panel);border-radius:14px;padding:12px;overflow-y:auto}
 .col h2{font-size:17px;margin:2px 0 10px;color:var(--mut)}
@@ -63,7 +64,7 @@ h1.logo{color:var(--acc)}
 <body>
 <header>
   <h1 class="logo">⛵ КОВЧЕГ</h1>
-  <span class="badge" id="hudVer" title="Версия сборки">v2.2</span>
+  <span class="badge" id="hudVer" title="Версия сборки">v2.3</span>
   <button class="green" onclick="ctl('start')">▶ Старт</button>
   <button class="red" onclick="ctl('pause')">⏸ Пауза</button>
   <button onclick="ctl('step')">⏭ Следующий ход</button>
@@ -73,8 +74,10 @@ h1.logo{color:var(--acc)}
   <button onclick="openModal('mScen')">📂 Загрузить сценарий</button>
   <button onclick="openModal('mSet')">⚙ Настройки</button>
   <button id="btnSound" class="sound off" onclick="toggleSound()" title="Озвучка реплик чата (edge-tts)">🔇 Звук выкл</button>
+  <button class="green" onclick="stationEnergy()" title="+10 энергии станции (действие наблюдателя, фиксируется в ленте событий)">🛰 +10 энергии станции</button>
   <span class="badge" id="hudTurn">ход 0</span>
   <span class="badge" id="hudPower">⚡ станция: 40</span>
+  <span class="badge" id="hudWin" title="Прогресс к победе: мощность станции / цель и наличие плана в sandbox/plan.txt">🏆 40/102 · план ✖</span>
   <span class="badge" id="hudScen"></span>
   <span class="badge" id="hudState">пауза</span>
 </header>

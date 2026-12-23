@@ -34,7 +34,10 @@ def load_scenario_file(path):
 
 
 def apply_scenario(sc, reset_feed=True):
-    """Записывает сценарий в мир и создаёт агентов по умолчанию."""
+    """Записывает сценарий в мир и создаёт агентов по умолчанию.
+
+    ВАЖНО: стартовые файлы из секции `files:` создаются в sandbox/ ВСЕГДА,
+    даже при reset_feed=False — иначе агенты получают «файла нет»."""
     db.world_set("intro", sc.get("intro", ""))
     db.world_set("rules", sc.get("rules", {}))
     db.world_set("victory", sc.get("victory", {}))
@@ -48,13 +51,36 @@ def apply_scenario(sc, reset_feed=True):
         db.feed_clear()
         for a in db.agents_all():
             db.agent_delete(a["id"])
-        # стартовые файлы песочницы
+        # очистка песочницы перед стартовыми файлами сценария
         for fn in os.listdir(sandbox_fs.SANDBOX):
             p = os.path.join(sandbox_fs.SANDBOX, fn)
             if os.path.isfile(p) and fn != ".gitkeep":
                 os.remove(p)
-        for name, content in (sc.get("files") or {}).items():
-            sandbox_fs.write_file(name, content)
+    # стартовые файлы песочницы (sandbox/) — всегда; поддержаны форматы
+    # files: {имя: содержимое} и files: [{name/file: ..., content: ...}]
+    created = 0
+    files = sc.get("files") or {}
+    if isinstance(files, dict):
+        items = list(files.items())
+    else:
+        items = []
+        for it in files:
+            if isinstance(it, dict):
+                nm = it.get("name") or it.get("file") or it.get("filename") or ""
+                items.append((nm, it.get("content", "")))
+    for name, content in items:
+        name = str(name).strip().replace("\\", "/").lstrip("/")
+        if not name or ".." in name:
+            continue
+        try:
+            sandbox_fs.write_file(name, content if isinstance(content, str)
+                                  else yaml.safe_dump(content, allow_unicode=True))
+            created += 1
+        except ValueError:
+            pass
+    if created:
+        engine.event(f"📁 В песочницу помещено стартовых файлов сценария: {created}.")
+    if reset_feed:
         # агенты по умолчанию: каждому — РАЗНАЯ бесплатная модель
         ml = models_mod.list_models()
         free = [m for m in ml if ":free" in m.get("model", "")] or ml
@@ -94,17 +120,35 @@ def api_state():
     agents = db.agents_all()
     for a in agents:
         a["status_ru"] = engine.status_ru(a)
+    # прогресс к победе: текущая мощность / цель (102) и наличие plan.txt
+    power = db.world_get("world_power", 40)
+    goal = float(db.world_get("victory", {}).get("power_goal", 102) or 102)
     return {
         "agents": agents,
         "running": db.setting_get("running", False),
         "speed": db.setting_get("speed", 5.0),
         "random_events": db.setting_get("random_events", True),
         "turn": db.world_get("turn", 0),
-        "world_power": db.world_get("world_power", 40),
+        "world_power": power,
+        "power_goal": goal,
+        "plan_exists": os.path.exists(os.path.join(sandbox_fs.SANDBOX, "plan.txt")),
         "scenario": db.world_get("scenario_name", "?"),
         "finished": db.world_get("finished", False),
         "last_feed_id": (db.feed_since(0, 10**9)[-1]["id"] if db.feed_since(0, 1) else 0),
     }
+
+
+@app.post("/api/station/energy")
+async def api_station_energy(req: dict):
+    """Кнопка наблюдателя «+10 энергии станции»: каждое нажатие — в ленту событий."""
+    delta = float(req.get("delta", 10))
+    old = float(db.world_get("world_power", 40))
+    new = max(0, min(200, old + delta))
+    db.world_set("world_power", round(new, 1))
+    engine.event(f"🛰 Наблюдатель {'добавил' if delta >= 0 else 'убавил'} станции "
+                 f"{abs(delta):g} энергии: {old:g} → {new:g}.")
+    engine.check_victory(power=new, actor="наблюдатель")
+    return {"ok": True, "world_power": new}
 
 
 @app.get("/api/feed")
@@ -208,14 +252,30 @@ async def api_inject(req: dict):
     return {"ok": True}
 
 
+def _apply_txt_scenario(content):
+    """Сценарий, загруженный как .txt: name берём из первой строки,
+    весь текст — легендой мира; создаём diary.txt с подсказкой о задаче."""
+    lines = [l.strip() for l in content.splitlines() if l.strip()]
+    name = lines[0][:60] if lines else "Пользовательский сценарий"
+    return {"name": name, "description": "", "intro": content,
+            "files": {"diary.txt": f"Бортжурнал. Задача наблюдателя: {name}\n"}}
+
+
 @app.post("/api/scenario/upload")
 async def api_scenario_upload(file: UploadFile = File(...)):
     content = (await file.read()).decode("utf-8", errors="replace")
+    fname = (file.filename or "").lower()
     try:
-        sc = yaml.safe_load(content)
-        assert isinstance(sc, dict) and sc.get("name")
+        if fname.endswith(".txt"):
+            sc = _apply_txt_scenario(content)
+        else:
+            sc = yaml.safe_load(content)
+            assert isinstance(sc, dict) and sc.get("name")
+    except HTTPException:
+        raise
     except Exception:
-        raise HTTPException(400, "Файл не похож на сценарий: нужен YAML с полем name")
+        # YAML не распознан — считаем текстовым сценарием (легенда + diary.txt)
+        sc = _apply_txt_scenario(content)
     apply_scenario(sc)
     return {"ok": True, "name": sc["name"]}
 

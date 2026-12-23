@@ -13,9 +13,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 _tmp = tempfile.mkdtemp(prefix="kovcheg_test_")
 os.environ["KOVCHEG_DB"] = os.path.join(_tmp, "test.db")
+os.environ["KOVCHEG_SANDBOX"] = os.path.join(_tmp, "sandbox")
 
 import db          # noqa: E402
 import engine      # noqa: E402
+import sandbox_fs  # noqa: E402
 
 
 class TestExtractJson(unittest.TestCase):
@@ -243,7 +245,7 @@ class TestRequirements(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "static", "index.html"), encoding="utf-8") as f:
             html = f.read()
-        self.assertIn("v2.2", html)
+        self.assertIn("v2.3", html)
 
 
 class TestSalvageMessage(unittest.TestCase):
@@ -340,6 +342,97 @@ class TestTtsCache(unittest.TestCase):
         self.assertEqual(tts.resolve_voice({"gender": "ж", "voice": ""}), "ru-RU-SvetlanaNeural")
         self.assertEqual(tts.resolve_voice({"gender": "м", "voice": "ru-RU-DaryaVivasoftA"}),
                          "ru-RU-DaryaVivasoftA")
+
+
+class TestV23Features(unittest.TestCase):
+    """v2.3: файлы сценария в sandbox/, кнопка +10 энергии, переспрос про action."""
+
+    def setUp(self):
+        _reset_world()
+        self._orig_chat = engine.models_mod.chat
+        for fn in os.listdir(sandbox_fs.SANDBOX):
+            p = os.path.join(sandbox_fs.SANDBOX, fn)
+            if os.path.isfile(p) and fn != ".gitkeep":
+                os.remove(p)
+
+    def tearDown(self):
+        engine.models_mod.chat = self._orig_chat
+
+    # 1) загрузка сценария создаёт его файлы в sandbox/ (diary.txt и др.)
+    def test_scenario_files_created_in_sandbox(self):
+        import app as app_mod
+        sc = {"name": "Тест", "intro": "мир", "rules": {},
+              "files": {"diary.txt": "решение: перезапустить ядро",
+                        "map.txt": "карта сектора"}}
+        app_mod.apply_scenario(sc)
+        self.assertIn("diary.txt", sandbox_fs.list_files())
+        self.assertIn("перезапустить ядро", sandbox_fs.read_file("diary.txt"))
+        self.assertIn("map.txt", sandbox_fs.list_files())
+
+    def test_scenario_files_list_format_supported(self):
+        import app as app_mod
+        sc = {"name": "Т2", "files": [{"name": "note.txt", "content": "привет"}]}
+        app_mod.apply_scenario(sc)
+        self.assertEqual(sandbox_fs.read_file("note.txt"), "привет")
+
+    def test_txt_scenario_makes_diary(self):
+        import app as app_mod
+        sc = app_mod._apply_txt_scenario("Остров сокровищ\nИщите клад в песках.")
+        self.assertEqual(sc["name"], "Остров сокровищ")
+        self.assertIn("diary.txt", sc["files"])
+        app_mod.apply_scenario(sc)
+        self.assertIn("diary.txt", sandbox_fs.list_files())
+
+    # 2) кнопка наблюдателя «+10 энергии станции»: изменение + запись в ленту
+    def test_station_energy_button_api(self):
+        from fastapi.testclient import TestClient
+        import app as app_mod
+        client = TestClient(app_mod.app)
+        db.world_set("world_power", 40)
+        r = client.post("/api/station/energy", json={"delta": 10})
+        self.assertEqual(r.status_code, 200)
+        self.assertAlmostEqual(float(db.world_get("world_power")), 50.0)
+        rows = db.feed_since(0, 1000)
+        self.assertTrue(any("Наблюдатель" in x["text"] and "энергии" in x["text"]
+                            for x in rows if x["kind"] == "event"))
+        st = client.get("/api/state").json()
+        self.assertAlmostEqual(st["world_power"], 50.0)
+        self.assertIn("power_goal", st)   # 4) прогресс к победе в /api/state
+        self.assertIn("plan_exists", st)
+
+    # 3) действие текстом в message -> один переспрос с подсказкой формата
+    def test_text_intent_triggers_single_clarify(self):
+        aid = db.agent_add("Ной", "м", "", "прагматик", "цель", "fake", 3.0, 10.0)
+        first = json.dumps({"message": "Я перераспределю мощность станции прямо сейчас!",
+                            "thought": "план", "mood": "вера", "action": {"type": "none"}})
+        second = json.dumps({"message": "повтор тот же", "thought": "ТИХАЯМЫСЛЬ",
+                             "mood": "вера",
+                             "action": {"type": "redistribute", "power": 60}})
+        fake = FakeModelsModule([first, second])
+        engine.models_mod.chat = fake.chat
+        engine.take_turn()
+        self.assertEqual(len(fake.calls), 2)  # ровно ОДИН переспрос
+        self.assertIn("action", fake.calls[1][1])  # подсказка формата отправлена
+        self.assertAlmostEqual(float(db.world_get("world_power")), 60.0)
+        rows = db.feed_since(0, 1000)
+        chats = [x["text"] for x in rows if x["kind"] == "chat"]
+        self.assertEqual(chats.count("Я перераспределю мощность станции прямо сейчас!"), 1)
+        self.assertNotIn("повтор тот же", chats)  # реплика не дублируется
+        thoughts = [x["text"] for x in rows if x["kind"] == "thought"]
+        self.assertEqual(sum("ТИХАЯМЫСЛЬ" in t for t in thoughts), 1)
+
+    def test_no_clarify_without_intent(self):
+        aid = db.agent_add("Ной", "м", "", "прагматик", "цель", "fake", 3.0, 10.0)
+        reply = json.dumps({"message": "просто болтаем ни о чём", "thought": "",
+                            "mood": "спокойствие", "action": {"type": "none"}})
+        fake = FakeModelsModule([reply])
+        engine.models_mod.chat = fake.chat
+        engine.take_turn()
+        self.assertEqual(len(fake.calls), 1)  # переспроса нет
+
+    def test_salvage_action_type_from_broken(self):
+        self.assertEqual(engine.salvage_action_type('{"action":{"type":"sleep"'), "sleep")
+        self.assertEqual(engine.salvage_action_type("нет ничего"), "")
 
 
 if __name__ == "__main__":

@@ -168,6 +168,15 @@ async function refreshState(){
     renderAgents(s.agents);
     document.getElementById("hudTurn").textContent = "ход " + s.turn;
     document.getElementById("hudPower").textContent = "⚡ станция: " + Math.round(s.world_power);
+    // прогресс к победе: мощность/цель и наличие plan.txt в песочнице
+    const goal = s.power_goal || 102;
+    const pw = Math.round(s.world_power);
+    const wEl = document.getElementById("hudWin");
+    if(wEl){
+      wEl.textContent = "🏆 " + pw + "/" + goal + " · план " + (s.plan_exists ? "✔" : "✖");
+      wEl.title = "Прогресс к победе: мощность " + pw + " из " + goal + ", файл sandbox/plan.txt " + (s.plan_exists ? "есть" : "нет");
+      wEl.classList.toggle("winready", pw >= goal && !!s.plan_exists);
+    }
     document.getElementById("hudScen").textContent = "сценарий: " + s.scenario;
     document.getElementById("hudState").textContent = s.finished ? "🏆 ПОБЕДА!" : (s.running ? "идёт ▶" : "пауза ⏸");
     document.getElementById("speed").value = s.speed;
@@ -186,6 +195,10 @@ setInterval(refreshFeed, 1500);
 
 // ---------- управление ----------
 async function ctl(what){ await api("/api/"+what, {method:"POST"}); refreshState(); }
+async function stationEnergy(){
+  await api("/api/station/energy",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({delta:10})});
+  refreshState(); refreshFeed(); // каждое нажатие уходит в ленту событий
+}
 async function setSpeed(){ await api("/api/speed",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({speed:+document.getElementById("speed").value})}); }
 async function toggleRnd(){ await api("/api/random_toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:document.getElementById("rnd").checked})}); }
 async function sendUser(){

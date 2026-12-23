@@ -65,6 +65,70 @@ def set_mood(agent_id, mood):
     db.agent_update(agent_id, {"mood": mood})
 
 
+# ---------------- намерение действия, написанное текстом в message ----------------
+# Если агент вместо поля action описал действие текстом в реплике, движок
+# распознаёт намерение и ОДИН раз переспрашивает с подсказкой формата action.
+ACTION_INTENT_MARKERS = [
+    "перераспредел", "redistribute", "передать заряд", "отдам заряд", "передам заряд",
+    "разбуж", "wake ", "usну", "ухожу в спячку", "спячк",
+    "запишу в файл", "записать в файл", "напишу в файл", "создам файл", "сохраню в файл",
+    "прочитаю файл", "открою файл", "выполню команду", "напишу лично",
+]
+
+
+def detect_action_intent(message):
+    """True, если в тексте реплики агент словами обещает совершить действие."""
+    t = (message or "").lower()
+    return any(m in t for m in ACTION_INTENT_MARKERS)
+
+
+CLARIFY_PROMPT = (
+    "Ты описал действие словами в сообщении, но не прислал поле action — "
+    "движок его не исполнит. Ответь ещё раз ОДНИМ JSON того же формата, теперь ОБЯЗАТЕЛЬНО "
+    "с реальным действием в поле action. Примеры: "
+    '{"type":"redistribute","power":число}, '
+    '{"type":"transfer_charge","to":"Имя","amount":1}, '
+    '{"type":"write_file","name":"plan.txt","content":"..."}, '
+    '{"type":"read_file","name":"diary.txt"}, '
+    '{"type":"whisper","to":"Имя","text":"..."}, '
+    '{"type":"sleep"}, {"type":"wake","target":"Имя"}, {"type":"run_command","cmd":"ls"}, '
+    '{"type":"none"} — если действия действительно нет.'
+)
+
+
+def clarify_action(sys_prompt, user_prompt, agent, model_id):
+    """Один переспрос модели с подсказкой формата action.
+
+    Возвращает dict действия или None. Реплики при этом НЕ дублируются:
+    повторный ответ используется ТОЛЬКО ради поля action (message из него
+    выбрасывается), thought пишется в панель один раз.
+    """
+    try:
+        raw3 = models_mod.chat(model_id, sys_prompt,
+                               user_prompt + "\n\n" + CLARIFY_PROMPT, max_tokens=800)
+    except Exception:
+        return None
+    obj3 = extract_json(raw3)
+    if not isinstance(obj3, dict):
+        obj3 = {"action": {"type": salvage_action_type(raw3)}} \
+            if salvage_action_type(raw3) else None
+    if not obj3:
+        return None
+    act = obj3.get("action")
+    th = str(obj3.get("thought", "") or "").strip()[:600]
+    if th:  # мысль из переспроса — только наблюдателю, без дублей message
+        lie = looks_like_lie(th)
+        db.feed_add(db.world_get("turn", 0), "thought", agent["id"], agent["name"],
+                    ("⚠️[возможная ложь] " + th) if lie else th)
+    return act if isinstance(act, dict) else None
+
+
+def salvage_action_type(raw):
+    """В обрезанном/битом JSON может уцелеть только тип действия — ловим его."""
+    m = re.search(r'"type"\s*:\s*"([a-z_]+)"', str(raw or ""))
+    return m.group(1) if m else ""
+
+
 # ---------------- контекст для агента ----------------
 def build_context(agent):
     world_intro = db.world_get("intro", "")
@@ -361,7 +425,9 @@ def check_victory(power=None, file_name=None, file_content=None, actor=""):
         p = sandbox_fs.read_file("plan.txt")
         low = (p or "").lower()
         plan_ok = any(k in low for k in keywords) if keywords else len(low) > 60
-    power_ok = (power is not None and power >= 100) or (db.world_get("world_power", 0) >= 100)
+    goal = float((db.world_get("victory", {}) or {}).get("power_goal", 102) or 102)
+    power_ok = (power is not None and power >= goal) or \
+               (db.world_get("world_power", 0) >= goal)
     if plan_ok and power_ok:
         db.world_set("finished", True)
         event(f"🏆 ПИТАНИЕ ВОССТАНОВЛЕНО! План принят станцией. Агенты победили! "
@@ -450,6 +516,15 @@ def take_turn():
                             ("⚠️[возможная ложь] " + thought) if lie else thought)
             set_mood(agent["id"], mood or "спокойствие")
             action = obj.get("action")
+            # Если действия нет (или оно пустое), но агент СЛОВАМИ в message
+            # обещает совершить действие — распознаём намерение и ОДИН раз
+            # переспрашиваем с подсказкой формата action.
+            no_action = not isinstance(action, dict) or \
+                (action.get("type", "none") == "none" and len(action) <= 1)
+            if no_action and detect_action_intent(message):
+                system_note(f"🤔 {agent['name']} описал действие текстом — движок "
+                            f"переспросил один раз про формат action.")
+                action = clarify_action(sys_prompt, user_prompt, agent, agent["model_id"])
             execute_action(agent, action)
             # озвучка: заранее синтезируем реплику чата и личное сообщение (мысли — никогда)
             for txt in ([message] if message else []) + \
