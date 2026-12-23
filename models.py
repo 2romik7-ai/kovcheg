@@ -4,6 +4,7 @@
 import json
 import os
 import threading
+import time
 import requests
 import yaml
 
@@ -162,7 +163,13 @@ def _resolve(model_id):
 
 
 def chat(model_id, system_prompt, user_prompt, temperature=0.9, max_tokens=800):
-    """Один запрос к LLM. Возвращает текст ответа."""
+    """Один запрос к LLM (с надёжностью из чек-листа п.6).
+
+    - таймаут вызова 60 сек — один тормозящий агент не блокирует остальных;
+    - HTTP 429 / сетевой таймаут: ждём 5 сек и пробуем ещё ОДИН раз;
+    - после неудачи бросаем исключение — движок напишет «💨 промолчал».
+    Возвращает текст ответа (или None, если модель вернула пустое поле).
+    """
     base_url, api_key, model_name, _ = _resolve(model_id)
     if "ВСТАВЬТЕ" in api_key or not api_key:
         raise RuntimeError("Не вставлен ключ API. Откройте страницу «Модели» и вставьте ключ OpenRouter.")
@@ -176,10 +183,33 @@ def chat(model_id, system_prompt, user_prompt, temperature=0.9, max_tokens=800):
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
-    r = requests.post(f"{base_url}/chat/completions", json=body, headers=headers, timeout=120)
-    r.raise_for_status()
-    j = r.json()
-    return j["choices"][0]["message"]["content"]
+    last_err = None
+    for attempt in range(2):
+        try:
+            r = requests.post(f"{base_url}/chat/completions", json=body, headers=headers, timeout=60)
+            if r.status_code == 429 and attempt == 0:
+                time.sleep(5)          # лимит запросов — подождать и повторить один раз
+                continue
+            r.raise_for_status()
+            j = r.json()
+            return j["choices"][0]["message"]["content"]
+        except requests.exceptions.Timeout as e:
+            last_err = e
+            if attempt == 0:
+                time.sleep(5)
+                continue
+        except requests.exceptions.HTTPError as e:
+            if e.response is not None and e.response.status_code == 429 and attempt == 0:
+                last_err = e
+                time.sleep(5)
+                continue
+            raise
+        except Exception as e:
+            last_err = e
+            if attempt == 0:
+                time.sleep(5)
+                continue
+    raise RuntimeError(f"Модель не ответила (429/таймаут, повтор не помог): {last_err}")
 
 
 def check_connection(model_id):

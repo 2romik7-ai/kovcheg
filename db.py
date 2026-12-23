@@ -59,6 +59,16 @@ def init_db():
             audio BLOB,
             created REAL
         );
+        CREATE TABLE IF NOT EXISTS notes(       -- «📁💬 Записи агентов»: файлы из write_file
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            agent_id INTEGER,                   -- NULL = запись наблюдателя ( whispers )
+            agent_name TEXT,
+            turn INTEGER,
+            filename TEXT,                      -- notes_m.txt, plan.txt и т.п.
+            content TEXT,
+            ts REAL,
+            read_flag INTEGER DEFAULT 0         -- 0 = непрочитанная (бейдж), 1 = прочитана
+        );
         """)
         # мягкая миграция старых баз: добавляем недостающие колонки
         def cols(table):
@@ -154,6 +164,41 @@ def feed_since(after_id, limit=500):
 def feed_clear():
     with _lock, _conn() as c:
         c.execute("DELETE FROM feed")
+
+
+# ---------- записи агентов (write_file / whispers наблюдателя) ----------
+def note_add(agent_id, agent_name, turn, filename, content):
+    with _lock, _conn() as c:
+        c.execute("INSERT INTO notes(agent_id,agent_name,turn,filename,content,ts,read_flag)"
+                  " VALUES(?,?,?,?,?,?,0)",
+                  (agent_id, agent_name, turn, filename, content, time_now()))
+
+
+def notes_all(limit=500):
+    with _lock, _conn() as c:
+        rows = c.execute("SELECT * FROM notes ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+
+def notes_unread_count():
+    with _lock, _conn() as c:
+        r = c.execute("SELECT COUNT(*) AS n FROM notes WHERE read_flag=0").fetchone()
+        return int(r["n"]) if r else 0
+
+
+def notes_mark_read():
+    with _lock, _conn() as c:
+        c.execute("UPDATE notes SET read_flag=1 WHERE read_flag=0")
+
+
+def notes_clear():
+    with _lock, _conn() as c:
+        c.execute("DELETE FROM notes")
+
+
+def time_now():
+    import time
+    return time.time()
 
 
 # ---------- кэш озвучки (SQLite) ----------

@@ -419,6 +419,91 @@ def api_sleep(aid: int):
     return {"ok": True}
 
 
+# ---------------- записи агентов: окно «📁💬» (мгновенный просмотр) ----------------
+@app.get("/api/notes")
+def api_notes():
+    """Лента записей для модального окна наблюдателя. Новые сверху.
+    Лички (whisper) помечены 🔒 и именем получателя в filename."""
+    items = db.notes_all(500)
+    unread = db.notes_unread_count()
+    per_agent = {}
+    for n in items:
+        if n["agent_id"] is not None and not n["read_flag"]:
+            per_agent[n["agent_id"]] = per_agent.get(n["agent_id"], 0) + 1
+    return {"items": items, "unread": unread, "unread_by_agent": per_agent}
+
+
+@app.post("/api/notes/read")
+def api_notes_read():
+    """Открытие окна помечает всё прочитанным и обнуляет бейдж."""
+    db.notes_mark_read()
+    return {"ok": True, "unread": 0}
+
+
+# ---------------- рычаги наблюдателя ----------------
+@app.post("/api/observer/whisper")
+async def api_observer_whisper(req: dict):
+    """«🤫 Нашептать агенту»: текст попадает ТОЛЬКО в контекст адресата.
+    В общей ленте агенты его не видят; наблюдатель видит запись с пометкой."""
+    aid = req.get("agent_id")
+    text = str(req.get("text", "")).strip()[:600]
+    a = db.agent_get(int(aid)) if aid else None
+    if not a or not text:
+        raise HTTPException(400, "Нужны agent_id и текст")
+    turn = db.world_get("turn", 0)
+    # agent_id=None => виден только получателю (visible_to_me в engine.build_context)
+    db.feed_add(turn, "whisper", None, "наблюдатель", text,
+                to_agent_id=a["id"], to_agent_name=a["name"])
+    db.note_add(None, "🛰 наблюдатель", turn, f"лично → {a['name']}", text)
+    engine.event(f"🤫 Наблюдатель нашептал агенту {a['name']} (остальные не видят).")
+    return {"ok": True}
+
+
+@app.post("/api/reset")
+def api_reset():
+    """«🔄 Новая сессия»: сброс мира (ход, лента, песочница), агенты и модели сохраняются."""
+    db.world_set("turn", 0)
+    db.world_set("active_idx", 0)
+    db.world_set("finished", False)
+    db.world_set("world_power", 40)
+    db.feed_clear()
+    db.notes_clear()
+    for fn in os.listdir(sandbox_fs.SANDBOX):
+        p = os.path.join(sandbox_fs.SANDBOX, fn)
+        if os.path.isfile(p) and fn != ".gitkeep":
+            os.remove(p)
+    r = db.world_get("rules", {}) or {}
+    for a in db.agents_all():
+        db.agent_update(a["id"], {"charge": float(r.get("charges_per_agent", 3)),
+                                  "status": "online",
+                                  "moves_left": float(r.get("moves_per_charge", 10))})
+    engine.event("🔄 Наблюдатель начал новую сессию: мир сброшен, агенты и их настройки сохранены.")
+    return {"ok": True}
+
+
+@app.get("/api/export")
+def api_export():
+    """«📜 Скачать историю»: .txt — чат + мысли + события с номерами ходов."""
+    rows = db.feed_since(0, 10 ** 9)
+    lines = ["КОВЧЕГ — история сценария «%s», %s" % (db.world_get("scenario_name", "?"),
+                                                     time.strftime("%Y-%m-%d %H:%M")), ""]
+    for x in rows:
+        head = f"[ход {x['turn']}] "
+        if x["kind"] == "chat":
+            lines.append(f"{head}💬 {x['agent_name']}: {x['text']}")
+        elif x["kind"] == "whisper":
+            lines.append(f"{head}🔒 лично ({x['agent_name']} → {x.get('to_agent_name')}): {x['text']}")
+        elif x["kind"] == "thought":
+            lines.append(f"{head}💭 {x['agent_name']}: {x['text']}")
+        elif x["kind"] == "event":
+            lines.append(f"{head}🎲 {x['text']}")
+        else:
+            lines.append(f"{head}⚙️ {x['agent_name']}: {x['text']}")
+    from fastapi.responses import PlainTextResponse
+    return PlainTextResponse("\n".join(lines), media_type="text/plain; charset=utf-8",
+                             headers={"Content-Disposition": "attachment; filename*=UTF-8''kovcheg_history.txt"})
+
+
 # ---------------- аватары ----------------
 BUILTIN = {"m1": "М1", "m2": "М2", "m3": "М3", "f1": "Ж1", "f2": "Ж2", "f3": "Ж3"}
 

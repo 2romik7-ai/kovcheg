@@ -369,10 +369,13 @@ def execute_action(agent, action):
 
     elif t == "write_file":
         try:
-            res = sandbox_fs.write_file(str(action.get("name", "note.txt")),
-                                        action.get("content", ""))
+            fname = str(action.get("name", "note.txt"))
+            res = sandbox_fs.write_file(fname, action.get("content", ""))
             event(f"📝 {agent['name']}: {res}")
-            check_victory(file_name=str(action.get("name", "")),
+            # «📁💬 Записи агентов»: файл уходит в ленту наблюдателя (бейдж)
+            db.note_add(agent["id"], agent["name"], db.world_get("turn", 0),
+                        fname.replace("\\", "/").lstrip("/"), str(action.get("content", ""))[:4000])
+            check_victory(file_name=fname,
                           file_content=str(action.get("content", "")), actor=agent["name"])
         except ValueError:
             event(f"🚫 {agent['name']} попытался писать вне песочницы — движок запретил.")
@@ -403,6 +406,8 @@ def execute_action(agent, action):
         # наблюдатель видит такие реплики в чате с пометкой «лично → имя»
         db.feed_add(turn, "whisper", agent["id"], agent["name"], text,
                     to_agent_id=target["id"], to_agent_name=target["name"])
+        # личка — тоже «запись агента»: попадёт в окно 📁💬 с замком 🔒
+        db.note_add(agent["id"], agent["name"], turn, f"лично → {target['name']}", text)
 
     elif t == "none":
         pass
