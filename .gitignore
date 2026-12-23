@@ -12,3 +12,7 @@ __pycache__/
 # Файлы, которые агенты создали в песочнице во время игр
 sandbox/*
 !sandbox/.gitkeep
+
+# Ключи API (не выкладывать в git)
+secrets.yaml
+.env

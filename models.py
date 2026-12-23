@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """КОВЧЕГ — модели. Читает models.yaml, умеет добавлять/удалять модели,
 переключать пресеты (OpenRouter / Ollama) и обращаться к OpenAI-совместимому API."""
+import json
 import os
 import threading
 import requests
@@ -8,7 +9,49 @@ import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS_FILE = os.path.join(HERE, "models.yaml")
+# Файл с ключами (не хранится в git). Можно задать через переменную окружения.
+SECRETS_FILE = os.environ.get("KOVCHEG_SECRETS", os.path.join(HERE, "secrets.yaml"))
 _lock = threading.Lock()
+
+
+def _load_secrets():
+    """Ключи вне репозитория: secrets.yaml + переменные окружения."""
+    sec = {}
+    # 1) секреты из файла
+    try:
+        with open(SECRETS_FILE, encoding="utf-8") as f:
+            s = yaml.safe_load(f) or {}
+        for name, p in (s.get("presets") or {}).items():
+            if isinstance(p, dict):
+                sec[name] = {"api_key": p.get("api_key"), "base_url": p.get("base_url")}
+    except Exception:
+        pass
+    # 2) переменные окружения имеют приоритет над файлом
+    env_map = {
+        "openrouter": ("OPENROUTER_API_KEY", "OPENROUTER_BASE_URL"),
+        "ollama": ("OLLAMA_API_KEY", "OLLAMA_BASE_URL"),
+    }
+    for name, (kvar, urivar) in env_map.items():
+        kv, uv = os.environ.get(kvar), os.environ.get(urivar)
+        if kv or uv:
+            d = sec.setdefault(name, {})
+            if kv:
+                d["api_key"] = kv.strip()
+            if uv:
+                d["base_url"] = uv.strip()
+    return sec
+
+
+def _apply_secrets(data):
+    """Подмешивает ключи из secrets.yaml / ENV в данные models.yaml (в память)."""
+    sec = _load_secrets()
+    for name, vals in sec.items():
+        p = data["presets"].setdefault(name, {})
+        if vals.get("api_key"):
+            p["api_key"] = vals["api_key"]
+        if vals.get("base_url"):
+            p["base_url"] = vals["base_url"]
+    return data
 
 DEFAULT_PRESETS = {
     "openrouter": {
@@ -32,13 +75,34 @@ def load():
         data.setdefault("active_preset", "openrouter")
         data.setdefault("presets", dict(DEFAULT_PRESETS))
         data.setdefault("models", [])
+        _apply_secrets(data)   # ключи из secrets.yaml / ENV (models.yaml не трогаем)
         return data
 
 
 def save(data):
+    """Пишет models.yaml БЕЗ ключей: секреты живут в secrets.yaml / ENV."""
     with _lock:
+        clean = json.loads(json.dumps(data, ensure_ascii=False))  # копия
+        sec = _load_secrets()
+        for name, p in (clean.get("presets") or {}).items():
+            if not isinstance(p, dict):
+                continue
+            real = (sec.get(name) or {}).get("api_key")
+            if real and p.get("api_key") == real:
+                # ключ пришёл из секретов — в models.yaml пишем заглушку
+                p["api_key"] = DEFAULT_PRESETS.get(name, {}).get("api_key", "")
+            elif name in DEFAULT_PRESETS and p.get("api_key") == DEFAULT_PRESETS[name].get("api_key"):
+                pass  # заглушка/ollama — оставляем как есть
+            else:
+                # пользователь ввёл ключ через UI — переносим в secrets.yaml,
+                # в models.yaml оставляем заглушку
+                s = sec.setdefault(name, {})
+                s["api_key"] = p.get("api_key")
+                p["api_key"] = DEFAULT_PRESETS.get(name, {}).get("api_key", "")
+        with open(SECRETS_FILE, "w", encoding="utf-8") as f:
+            yaml.safe_dump({"presets": sec}, f, allow_unicode=True, sort_keys=False)
         with open(MODELS_FILE, "w", encoding="utf-8") as f:
-            yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
+            yaml.safe_dump(clean, f, allow_unicode=True, sort_keys=False)
 
 
 def get_model(model_id):

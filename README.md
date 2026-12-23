@@ -59,6 +59,26 @@
 ручной правки наблюдателя, кнопки ±1 заряд, whisper-изоляция, кэш озвучки.
 Запуск: `python3 tests/test_kovcheg.py` (или `pytest tests -q`).
 
+### 🔑 API-ключи (v2.2): models.yaml остаётся без ключей
+Ключи больше не хранятся в `models.yaml` — файл всегда лежит в git с заглушкой.
+Реальные секреты живут в **`secrets.yaml`** (добавлен в `.gitignore`, наружу не
+уезжает). Три способа задать ключ OpenRouter (по приоритету):
+1. Переменная окружения: `set OPENROUTER_API_KEY=sk-or-v1-...` (Windows cmd)
+   или `$env:OPENROUTER_API_KEY="sk-or-v1-..."` (PowerShell), либо в
+   `docker-compose.yml` → `environment:`.
+2. Файл `secrets.yaml`:
+   ```yaml
+   presets:
+     openrouter:
+       api_key: "sk-or-v1-ВАШ_КЛЮЧ"
+   ```
+3. Через интерфейс: «Настройки» → поле ключа → Сохранить — ключ автоматически
+   перенесётся в `secrets.yaml`, а в `models.yaml` останется заглушка.
+
+⚠️ Если вы светили ключ где-то (чат, скриншоты) — отзовите его на
+openrouter.ai/dashboard/apikeys и GitHub Settings → Developer settings →
+Tokens, затем выпустите новый.
+
 
 ## 🚀 Запуск на Windows за 5 минут (для новичка)
 
