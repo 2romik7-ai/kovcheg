@@ -379,6 +379,10 @@ def execute_action(agent, action):
         try:
             fname = str(action.get("name", "note.txt"))
             res = sandbox_fs.write_file(fname, action.get("content", ""))
+            # v3.2: история изменений файла для вкладки «Файлы»
+            hist = db.world_get("file_history", {}) or {}
+            hist.setdefault(fname, []).append({"turn": db.world_get("turn", 0), "by": agent["name"]})
+            db.world_set("file_history", {k: v[-12:] for k, v in hist.items()})
             event(f"📝 {agent['name']}: {res}")
             # «📁💬 Записи агентов»: файл уходит в ленту наблюдателя (бейдж)
             db.note_add(agent["id"], agent["name"], db.world_get("turn", 0),

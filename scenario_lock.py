@@ -70,6 +70,25 @@ def decorate_read(name, content):
             f"Используй unlock_file, чтобы попробовать код.")
 
 
+def observer_unlock(name, code):
+    """v3.2: ручная разблокировка наблюдателем (кнопка 🔒 во вкладке «Файлы»).
+    Без цены заряда; возвращает (ok, сообщение)."""
+    import engine
+    name = str(name or "").strip().replace("\\", "/").lstrip("/")
+    d = _load()
+    info = d.get(name)
+    if not info:
+        return False, f"файл «{name}» не защищён"
+    if info.get("unlocked"):
+        return True, f"файл «{name}» уже разблокирован (🔓)"
+    if str(code).strip() == str(info.get("code")).strip():
+        d[name]["unlocked"] = True
+        _save(d)
+        engine.event(f"🔓 Наблюдатель вручную снял замок с файла «{name}».")
+        return True, f"код верный, «{name}» разблокирован 🔓"
+    return False, "неверный код"
+
+
 def try_unlock(agent, name, code):
     """Попытка снять замок. Возвращает текст результата для агента/ленты.
 

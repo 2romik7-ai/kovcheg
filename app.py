@@ -619,7 +619,21 @@ def api_sandbox():
             out[fn] = sandbox_fs.read_file(fn)[:2000]
         except Exception:
             out[fn] = "(не читается)"
-    return {"files": out}
+    # v3.2: замки (🔒/🔓) + история изменений файлов для вкладки «Файлы»
+    locks = scenario_lock.status_map()
+    hist = db.world_get("file_history", {}) or {}
+    return {"files": out, "locked": locks, "history": hist}
+
+
+@app.post("/api/sandbox/unlock")
+async def api_unlock(req: dict):
+    """Наблюдатель может снять замок вручную (подсказка-код из сценария)."""
+    name = str(req.get("name", "")).strip()
+    code = str(req.get("code", "")).strip()
+    if not name:
+        raise HTTPException(400, "Укажите имя файла")
+    ok, msg = scenario_lock.observer_unlock(name, code)
+    return {"ok": ok, "message": msg}
 
 
 # ---------------- живая сцена 🎬 ----------------

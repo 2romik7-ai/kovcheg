@@ -18,6 +18,8 @@ os.environ["KOVCHEG_SANDBOX"] = os.path.join(_tmp, "sandbox")
 import db          # noqa: E402
 import engine      # noqa: E402
 import sandbox_fs  # noqa: E402
+import scene            # noqa: E402
+import scenario_lock    # noqa: E402
 
 
 class TestExtractJson(unittest.TestCase):
@@ -245,7 +247,7 @@ class TestRequirements(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "static", "index.html"), encoding="utf-8") as f:
             html = f.read()
-        self.assertRegex(html, r"v\d+\.\d+")  # версия сборки в шапке (сейчас v3.1)
+        self.assertRegex(html, r"v\d+\.\d+")  # версия сборки в шапке (сейчас v3.2)
 
 
 class TestSalvageMessage(unittest.TestCase):
@@ -493,11 +495,111 @@ class V31Tests(unittest.TestCase):
     def test_ui_v31_badge_markup(self):
         html = open(os.path.join(os.path.dirname(__file__), "..", "static", "index.html"), encoding="utf-8").read()
         js = open(os.path.join(os.path.dirname(__file__), "..", "static", "app.js"), encoding="utf-8").read()
-        self.assertIn("v3.1", html)
+        self.assertRegex(html, r"v\d+\.\d+")
         self.assertIn('id="notesBadge"', html)
         self.assertIn('id="mNotes"', html)
         self.assertIn("/api/notes", js)
         self.assertIn("openNotes", js)
+
+
+class V32SceneTests(unittest.TestCase):
+    """v3.2: живая сцена /api/scene, зоны, маппинг действие→зона, файлы/замки."""
+
+    def setUp(self):
+        db.init_db()
+
+    def _client(self):
+        from fastapi.testclient import TestClient
+        import app as app_mod
+        return TestClient(app_mod.app)
+
+    def test_scene_endpoint_map_zones_light(self):
+        c = self._client()
+        d = c.get("/api/scene").json()
+        m = d["map"]
+        self.assertEqual((m["width"], m["height"]), (24, 16))
+        g = m["layers"][0]["data"]
+        self.assertTrue(all(g[0][x] == 1 for x in range(m["width"])))       # стены
+        self.assertEqual(g[8][12], 0)                                       # пол в центре
+        for z in ("power", "terminal", "cryo", "airlock", "table"):
+            self.assertIn(z, d["zones"])
+        self.assertIsNotNone(d["zones"]["power"]["icon"])
+        # освещение от энергии: light = power/goal, alarm при <35%
+        self.assertAlmostEqual(d["light"], max(0.0, min(1.0, d["power"] / d["power_goal"])), places=3)
+        self.assertEqual(d["alarm"], d["power"] < d["power_goal"] * 0.35)
+        self.assertIn("shake", d); self.assertIn("finished", d)
+
+    def test_action_zone_mapping(self):
+        az = scene.ACTION_ZONE
+        self.assertEqual(az["read_file"], "terminal")
+        self.assertEqual(az["write_file"], "terminal")
+        self.assertEqual(az["redistribute"], "power")
+        self.assertEqual(az["transfer_charge"], "power")
+        self.assertEqual(az["sleep"], "cryo")
+        self.assertEqual(az["whisper"], "table")
+
+    def test_set_mark_and_scene_sprites(self):
+        c = self._client()
+        r = c.post("/api/agents", json={"name": "СценаТест", "gender": "м"}).json()
+        aid = r.get("id") or (r.get("agent") or {}).get("id")
+        scene.set_mark(aid, zone="terminal", bubble={"kind": "speech", "text": "идём к терминалу"})
+        d = c.get("/api/scene").json()
+        sp = next(s for s in d["sprites"] if s["id"] == aid)
+        self.assertEqual(sp["zone"], "terminal")
+        self.assertEqual(sp["bubble"]["kind"], "speech")
+        self.assertTrue(len(sp["spawn"]) == 2)
+        scene.clear_marks()
+        d2 = c.get("/api/scene").json()
+        sp2 = next(s for s in d2["sprites"] if s["id"] == aid)
+        self.assertIsNone(sp2["zone"])
+        c.delete(f"/api/agents/{aid}")
+
+    def test_trigger_shake_flag(self):
+        c = self._client()
+        scene.trigger_shake(1.0)
+        self.assertTrue(c.get("/api/scene").json()["shake"])
+
+    def test_sandbox_locks_history_unlock(self):
+        c = self._client()
+        sandbox_fs.write_file("secret_v32.txt", "код 4321")
+        scenario_lock.lock("secret_v32.txt", "4321", hint="четыре-три-два-один", hint_file="diary.txt")
+        d = c.get("/api/sandbox").json()
+        self.assertIn("locked", d)
+        lk = d["locked"]["secret_v32.txt"]
+        self.assertTrue(lk["locked"] and not lk["unlocked"])
+        self.assertEqual(lk.get("hint"), "четыре-три-два-один")  # hint передан UI
+        # неверный код наблюдателем — не разблокирует
+        bad = c.post("/api/sandbox/unlock", json={"name": "secret_v32.txt", "code": "0000"}).json()
+        self.assertFalse(bad["ok"])
+        ok = c.post("/api/sandbox/unlock", json={"name": "secret_v32.txt", "code": "4321"}).json()
+        self.assertTrue(ok["ok"])
+        d2 = c.get("/api/sandbox").json()
+        self.assertTrue(d2["locked"]["secret_v32.txt"]["unlocked"])
+        os.remove(os.path.join(sandbox_fs.SANDBOX, "secret_v32.txt"))
+
+    def test_write_file_records_history(self):
+        agent = {"id": 777, "name": "Хроно", "charge": 3.0}
+        engine.execute_action(agent, {"type": "write_file", "name": "hist_v32.txt", "content": "раз"})
+        hist = db.world_get("file_history", {})
+        self.assertTrue(any(x["by"] == "Хроно" for x in hist.get("hist_v32.txt", [])))
+        os.remove(os.path.join(sandbox_fs.SANDBOX, "hist_v32.txt"))
+
+    def test_ui_v32_scene_markup(self):
+        base = os.path.dirname(__file__)
+        html = open(os.path.join(base, "..", "static", "index.html"), encoding="utf-8").read()
+        js = open(os.path.join(base, "..", "static", "app.js"), encoding="utf-8").read()
+        self.assertIn("v3.2", html)                       # версия в шапке
+        self.assertIn("🎬 Сцена", html)                    # вкладка над чатом
+        self.assertIn('id="sceneCanvas"', html)
+        self.assertIn("Показывать мысли", html)
+        self.assertIn("/api/scene", js)                   # клиент ходит на готовый эндпоинт
+        self.assertIn("drawHuman", js)                    # процедурные спрайты (работает всегда)
+        self.assertIn("gridPath", js)                     # обход стен
+        self.assertIn("rgba(239,68,68", js)               # красное аварийное мерцание
+        self.assertIn("🔒 ", js)                           # фиолетовый замок у шёпота
+        self.assertNotIn("React", js.split("//")[0][:200])
+        self.assertIn("/api/sandbox/unlock", js)          # рычаг наблюдателя: взлом
+        self.assertIn("observerWhisper", js)
 
 
 if __name__ == "__main__":

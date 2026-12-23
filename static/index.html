@@ -91,7 +91,7 @@ h1.logo{color:var(--acc)}
 <body>
 <header>
   <h1 class="logo">⛵ КОВЧЕГ</h1>
-  <span class="badge" id="hudVer" title="Версия сборки">v3.1</span>
+  <span class="badge" id="hudVer" title="Версия сборки">v3.2</span>
   <button class="green" onclick="ctl('start')">▶ Старт</button>
   <button class="red" onclick="ctl('pause')">⏸ Пауза</button>
   <button onclick="ctl('step')">⏭ Следующий ход</button>
@@ -110,10 +110,44 @@ h1.logo{color:var(--acc)}
   <span class="badge" id="hudState">пауза</span>
 </header>
 
-<div style="padding:6px 14px;display:flex;gap:8px">
+<div style="padding:6px 14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
   <button class="tab on" id="tab_main" onclick="showTab('main')">🌍 Мир</button>
+  <button class="tab" id="tab_scene" onclick="showTab('scene')">🎬 Сцена</button>
+  <button class="tab" id="tab_files" onclick="showTab('files')">📁 Файлы</button>
   <button class="tab" id="tab_agents" onclick="showTab('agents')">👥 Агенты</button>
   <button class="tab" id="tab_models" onclick="showTab('models')">🧠 Модели</button>
+  <span class="switch" style="margin-left:10px"><input type="checkbox" id="sceneOn" style="width:auto"> 🎬 Сцена включена</span>
+  <span class="switch"><input type="checkbox" id="showThoughts" style="width:auto"> 💭 Показывать мысли на сцене</span>
+  <span style="flex:1"></span>
+  <button class="small" onclick="observerWhisper()" title="Личное сообщение агенту: попадёт только в его контекст">🤫 Нашептать агенту</button>
+  <button class="small" onclick="newSession()" title="Сброс мира; агенты, модели и настройки сохраняются">🔄 Новая сессия</button>
+  <button class="small" onclick="location.href='/api/export'" title="Чат + мысли + события с номерами ходов">📜 Скачать историю</button>
+</div>
+
+<!-- 🎬 Живая сцена: top-down комната станции, Canvas 2D без React -->
+<div id="view_scene" style="display:none;padding:0 12px">
+  <div class="col" style="max-width:980px;margin:0 auto;padding:8px">
+    <canvas id="sceneCanvas" width="768" height="512" style="width:100%;border-radius:12px;background:#0B1020;display:block"></canvas>
+    <div id="sceneLegend" style="color:var(--mut);font-size:13px;margin-top:6px"></div>
+  </div>
+</div>
+
+<!-- 📁 Файлы песочницы (запертые файлы: 🔒/🔓) -->
+<div id="view_files" style="display:none;padding:0 12px">
+  <div class="col" style="max-width:900px;margin:0 auto">
+    <h2>📁 Файлы (sandbox/)</h2>
+    <div style="display:flex;gap:10px;align-items:flex-start">
+      <div id="filesList" style="flex:0 0 220px;display:flex;flex-direction:column;gap:6px;max-height:60vh;overflow-y:auto"></div>
+      <div style="flex:1">
+        <pre id="fileContent" style="white-space:pre-wrap;background:#0c1320;border-radius:10px;padding:12px;min-height:220px;max-height:52vh;overflow:auto;font-family:inherit"></pre>
+        <div id="fileHistory" style="color:var(--mut);font-size:13px;margin-top:6px"></div>
+        <label>Редактирование / новый файл</label>
+        <input id="fileName" placeholder="имя.txt">
+        <textarea id="fileText" rows="6" placeholder="содержимое…"></textarea>
+        <br><button class="primary small" onclick="saveFile()">💾 Сохранить в sandbox/</button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <main id="view_main">

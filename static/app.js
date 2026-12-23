@@ -323,10 +323,244 @@ async function saveSettings(){
 
 // ---------- вкладки ----------
 function showTab(t){
-  for(const v of ["main","agents","models"]) document.getElementById("view_"+v).style.display = v===t?"":"none";
-  for(const v of ["main","agents","models"]) document.getElementById("tab_"+v).classList.toggle("on", v===t);
+  for(const v of ["main","scene","files","agents","models"]) document.getElementById("view_"+v).style.display = v===t?"":"none";
+  for(const v of ["main","scene","files","agents","models"]) document.getElementById("tab_"+v).classList.toggle("on", v===t);
   if(t==="models") loadModels();
   if(t==="agents") renderAgents(agentsCache);
+  if(t==="files") loadFilesTab();
+  if(t==="scene"){ sceneVisible=true; }
+}
+
+// ============================================================
+// 🎬 ЖИВАЯ СЦЕНА (Canvas 2D, без React). Данные — /api/scene.
+// Арт-направление Kenney CC0 (Mini Characters); если спрайтов нет —
+// рисуем процедурных человечков (голова+тело+ноги, 4 направления),
+// поэтому сцена работает ВСЕГДА.
+// ============================================================
+let sceneVisible = false, sceneData = null, scenePrevShake = false;
+const SC = {}; // agent_id -> {x,y,path,dir,walk,off,phase,bubble:{kind,text,to,until}}
+
+async function pollScene(){
+  const tabOn = document.getElementById("view_scene");
+  sceneVisible = !!(tabOn && tabOn.style.display !== "none");
+  if(!sceneVisible || !(document.getElementById("sceneOn")||{}).checked) return;
+  try{ sceneData = await api("/api/scene"); }catch(e){ return; }
+  const d = sceneData, ts = (d.map && d.map.tilesize) || 16;
+  scenePrevShake = !!d.shake;   // тряска камеры при метеорите
+  const seen = new Set();
+  for(const s of d.sprites){
+    seen.add(String(s.id));
+    let c = SC[s.id];
+    if(!c){
+      c = SC[s.id] = {x:(s.spawn[0]+0.5)*ts, y:(s.spawn[1]+0.7)*ts, path:[], dir:"down", walk:0,
+                      off:Math.random()*6.28, phase:Math.random()*6.28, bubble:null};
+    }
+    // новый пузырь? speech держим 4 сек, think — при тумблере, whisper — дольше
+    const b = s.bubble;
+    const showThink = document.getElementById("showThoughts").checked;
+    if(b && (!c.bubble || c.bubble.text !== b.text)){
+      if(!(b.kind==="think" && !showThink)){
+        const life = b.kind==="whisper" ? 9000 : (b.kind==="think" ? 6000 : 4000);
+        c.bubble = {kind:b.kind, text:b.text||"", to:b.to||"", until:Date.now()+life};
+      }
+    }
+    // цель движения: зона действия или idle-блуждание
+    let gx=null, gy=null;
+    if(s.zone && d.zones[s.zone]){ gx=(d.zones[s.zone].tx+0.5)*ts; gy=(d.zones[s.zone].ty+0.5)*ts + (s.zone==="table"? (Math.sin(c.off)*24):0); }
+    else { const ph=Math.floor(Date.now()/9000)+Math.floor(c.off*10);
+           gx=((9+7*Math.abs(Math.sin(ph*2.3+c.off))))*ts; gy=((4+8*Math.abs(Math.cos(ph*1.7+c.off))))*ts; }
+    if(c.gx!==gx || c.gy!==gy){ c.gx=gx; c.gy=gy; c.path = gridPath(d.map, c.x, c.y, gx, gy); }
+  }
+  for(const k of Object.keys(SC)) if(!seen.has(k)) delete SC[k];
+  drawScene();
+}
+setInterval(pollScene, 1000);
+
+// --- простой путь по сетке с обходом стен (жадный A*-подобный) ---
+function blocked(map, tx, ty){
+  const w = map.width, h = map.height, g = map.layers[0].data;
+  if(tx<1||ty<1||tx>=w-1||ty>=h-1) return true;
+  return !!g[ty][tx];
+}
+function gridPath(map, x0, y0, x1, y1){
+  const ts = map.tilesize || 16;
+  let cx = Math.floor(x0/ts), cy = Math.floor(y0/ts);
+  const gx = Math.max(1,Math.min(map.width-2, Math.floor(x1/ts))),
+        gy = Math.max(1,Math.min(map.height-2, Math.floor(y1/ts)));
+  const pts = [];
+  for(let i=0;i<160 && (cx!==gx||cy!==gy);i++){
+    const dx = Math.sign(gx-cx), dy = Math.sign(gy-cy);
+    let moved=false;
+    if(dx && !blocked(map,cx+dx,cy)){ cx+=dx; moved=true; }
+    else if(dy && !blocked(map,cx,cy+dy)){ cy+=dy; moved=true; }
+    else if(dx&&dy && !blocked(map,cx+dx,cy+dy)){ cx+=dx; cy+=dy; moved=true; }
+    else if(!blocked(map,cx+1,cy)){ cx+=1; moved=true; }
+    else if(!blocked(map,cx-1,cy)){ cx-=1; moved=true; }
+    else if(!blocked(map,cx,cy+1)){ cy+=1; moved=true; }
+    else if(!blocked(map,cx,cy-1)){ cy-=1; moved=true; }
+    if(!moved) break;
+    pts.push([cx,cy]);
+  }
+  return pts;
+}
+
+function drawScene(){
+  const cv = document.getElementById("sceneCanvas"); if(!cv || !sceneData) return;
+  const ctx = cv.getContext("2d"), d = sceneData, ts = (d.map.tilesize||16)*2; // масштаб x2
+  const W = d.map.width*ts, H = d.map.height*ts;
+  if(cv.width!==W){ cv.width=W; cv.height=H; }
+  const now = Date.now();
+  ctx.save();
+  if(scenePrevShake){ ctx.translate((Math.random()-0.5)*6,(Math.random()-0.5)*6); } // ☄️ тряска
+  // пол и стены
+  const g = d.map.layers[0].data;
+  for(let y=0;y<d.map.height;y++)for(let x=0;x<d.map.width;x++){
+    if(g[y][x]){ ctx.fillStyle="#1c2740"; ctx.fillRect(x*ts,y*ts,ts,ts);
+      ctx.fillStyle="#26324a"; ctx.fillRect(x*ts,y*ts,ts,ts*0.25); }
+    else { ctx.fillStyle=((x+y)%2)?"#101830":"#0e1528"; ctx.fillRect(x*ts,y*ts,ts,ts); }
+  }
+  // зоны (тайлы-объекты в стиле Tiled)
+  ctx.font = `${ts*0.55}px serif`; ctx.textAlign="center"; ctx.textBaseline="middle";
+  for(const z of Object.values(d.zones)){
+    const zx=z.tx*ts, zy=z.ty*ts;
+    ctx.fillStyle="rgba(34,211,238,0.08)"; ctx.fillRect(zx-ts*0.9,zy-ts*0.7,ts*1.8,ts*1.4);
+    ctx.strokeStyle="rgba(34,211,238,0.35)"; ctx.strokeRect(zx-ts*0.9,zy-ts*0.7,ts*1.8,ts*1.4);
+    ctx.fillText(z.icon, zx, zy);
+    ctx.font=`${ts*0.32}px "Segoe UI"`; ctx.fillStyle="#8fa0bd"; ctx.fillText(z.name, zx, zy+ts*0.95);
+    ctx.font=`${ts*0.55}px serif`;
+  }
+  // спрайты агентов
+  for(const s of d.sprites){
+    const c = SC[s.id]; if(!c) continue;
+    // плавное движение по пути (не телепорт)
+    if(c.path.length){
+      const [px,py]=c.path[0], txp=(px+0.5)*ts, typ=(py+0.65)*ts;
+      const dx=txp-c.x, dy=typ-c.y, dist=Math.hypot(dx,dy), sp=ts*0.06;
+      if(dist<=sp){ c.x=txp; c.y=typ; c.path.shift(); }
+      else { c.x+=dx/dist*sp; c.y+=dy/dist*sp; c.dir = Math.abs(dx)>Math.abs(dy)?(dx>0?"right":"left"):(dy>0?"down":"up"); }
+      c.walk += 0.25;
+    } else { c.walk *= 0.8; }
+    drawHuman(ctx, c, s, ts, now);
+  }
+  // --- освещение от энергии станции: меньше заряд → темнее + красное мерцание ---
+  const light = Math.max(0.08, Math.min(1, d.light==null?1:d.light));
+  ctx.fillStyle = `rgba(2,4,12,${(1-light)*0.78})`; ctx.fillRect(-10,-10,W+20,H+20);
+  if(d.alarm){
+    const flick = 0.10 + 0.08*Math.sin(now/140) + 0.04*Math.random();
+    ctx.fillStyle = `rgba(239,68,68,${flick})`; ctx.fillRect(-10,-10,W+20,H+20);
+  }
+  if(d.finished){ // победа — всплеск света
+    const p = 0.25+0.2*Math.sin(now/200);
+    ctx.fillStyle=`rgba(34,197,94,${p*0.5})`; ctx.fillRect(-10,-10,W+20,H+20);
+  }
+  ctx.restore();
+  const lg=document.getElementById("sceneLegend");
+  if(lg) lg.textContent = `⚡ энергия ${Math.round(d.power)}/${Math.round(d.power_goal)} · свет ${Math.round(light*100)}%`
+    + (d.alarm?" · 🚨 аварийное мерцание":"") + (d.shake?" · ☄️ метеорит!":"")
+    + " · read/write→🖥 · redistribute/transfer→⚡ · sleep→🛏 · whisper→🪑";
+}
+
+function drawHuman(ctx, c, s, ts, now){
+  const x=c.x, y=c.y, asleep=s.asleep||s.status==="asleep";
+  const col = s.color || colorFor(s.name);
+  const bob = Math.sin(c.walk + c.phase)*ts*0.06;
+  ctx.save(); ctx.translate(x, y+bob);
+  if(asleep) ctx.globalAlpha = 0.35 + 0.15*Math.sin(now/900 + c.off); // «дыхание» спящего
+  const legA = Math.sin(c.walk*1.6)*ts*0.18;               // анимация ходьбы
+  ctx.strokeStyle=col; ctx.lineWidth=ts*0.09; ctx.lineCap="round";
+  ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(-legA, ts*0.42); ctx.moveTo(0,0); ctx.lineTo(legA, ts*0.42); ctx.stroke();
+  ctx.lineWidth=ts*0.13;
+  ctx.beginPath(); ctx.moveTo(0,-ts*0.28); ctx.lineTo(0,0); ctx.stroke();     // тело
+  ctx.lineWidth=ts*0.07;
+  ctx.beginPath(); ctx.moveTo(0,-ts*0.2); ctx.lineTo(-ts*0.22,-ts*0.02+legA*0.5);
+  ctx.moveTo(0,-ts*0.2); ctx.lineTo(ts*0.22,-ts*0.02-legA*0.5); ctx.stroke(); // руки
+  ctx.fillStyle="#e8edf6"; ctx.beginPath(); ctx.arc(0,-ts*0.42,ts*0.2,0,7); ctx.fill(); // голова
+  ctx.fillStyle="#0B1020";
+  const ex = c.dir==="left"?-1:c.dir==="right"?1:0, ey = c.dir==="up"?-0.06:c.dir==="down"?0.05:0;
+  if(c.dir!=="up"){ ctx.beginPath(); ctx.arc(ex*ts*0.07,-ts*0.44+ey*ts,ts*0.035,0,7); ctx.fill(); }
+  ctx.strokeStyle=col; ctx.globalAlpha*=0.8; ctx.lineWidth=2;                // кольцо цвета
+  ctx.beginPath(); ctx.ellipse(0,ts*0.46,ts*0.3,ts*0.12,0,0,7); ctx.stroke(); ctx.globalAlpha=1;
+  ctx.font=`bold ${ts*0.3}px "Segoe UI"`; ctx.textAlign="center";
+  ctx.fillStyle=col; ctx.fillText(s.name+(asleep?" 💤":""), 0, -ts*0.72);
+  ctx.restore();
+  if(c.bubble && c.bubble.until > now){                                     // пузыри
+    const b=c.bubble, bw=Math.min(ts*5.4, 16+b.text.length*6.4), bh=ts*0.9;
+    const bx=x-bw/2, by=y-ts*1.55-bh;
+    ctx.save();
+    if(b.kind==="whisper"){ ctx.fillStyle="rgba(167,139,250,0.92)"; ctx.strokeStyle="#7c3aed"; }
+    else if(b.kind==="think"){ ctx.fillStyle="rgba(143,160,189,0.85)"; ctx.strokeStyle="#8fa0bd"; }
+    else { ctx.fillStyle="rgba(232,237,246,0.95)"; ctx.strokeStyle=col; }
+    roundRect(ctx,bx,by,bw,bh,8); ctx.fill(); ctx.lineWidth=2; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x-5,by+bh); ctx.lineTo(x+5,by+bh); ctx.lineTo(x,by+bh+8); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = b.kind==="speech" ? "#0B1020" : "#fff";
+    ctx.font=`${ts*0.3}px "Segoe UI"`; ctx.textAlign="center";
+    const pre = b.kind==="whisper" ? "🔒 "+b.to+" · " : b.kind==="think" ? "💭 " : "";
+    const full = pre+b.text, txt = full.slice(0,46);
+    ctx.fillText(txt, x, by+bh*0.42);
+    if(txt.length<full.length) ctx.fillText("…", x, by+bh*0.78);
+    ctx.restore();
+  }
+}
+function roundRect(ctx,x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
+
+// ---------- 📁 вкладка «Файлы» (замки 🔒/🔓, содержимое, история, «новое») ----------
+let filesCache = null, fileHist = {};
+async function loadFilesTab(){
+  try{ const d = await api("/api/sandbox"); filesCache = d; }catch(e){ return; }
+  const locks = d.locked||{}, hist = d.history||{};
+  fileHist = hist;
+  const names = Object.keys(filesCache.files);
+  document.getElementById("filesList").innerHTML = names.map(fn=>{
+    const lk = locks[fn];
+    const chip = lk ? (lk.unlocked?`<span class="lockchip" title="разблокирован" onclick="tryUnlockFile('${esc(fn)}')">🔓</span>`
+                                 :`<span class="lockchip" title="заперт${lk.hint?'; подсказка: '+esc(lk.hint):''}${lk.hint_file?'; код может быть в '+esc(lk.hint_file):''}" onclick="tryUnlockFile('${esc(fn)}')">🔒</span>`) : "";
+    const changed = (hist[fn]||[]).length;
+    return `<div class="msg" style="cursor:pointer;padding:6px 8px" onclick="showFile('${esc(fn)}')">${chip} <b>${esc(fn)}</b>${changed?` <small style="color:var(--mut)">· правок: ${changed}</small>`:""}</div>`;
+  }).join("") || "<p style='color:var(--mut)'>Файлов нет.</p>";
+  if(names.length) showFile(names[0]);
+}
+function showFile(fn){
+  const lockedInfo = (filesCache.locked||{})[fn];
+  const isLocked = lockedInfo && !lockedInfo.unlocked;
+  document.getElementById("fileContent").textContent = isLocked
+    ? ("🔒 Файл заперт паролем."+(lockedInfo.hint?" Подсказка: "+lockedInfo.hint:"")+(lockedInfo.hint_file?" Возможно, код в файле «"+lockedInfo.hint_file+"».":""))
+    : (filesCache.files[fn]||"(пусто)");
+  const h = (fileHist[fn]||[]).slice(-5).reverse();
+  document.getElementById("fileHistory").textContent = h.length ? ("История: "+h.map(x=>`ход ${x.turn}: ${x.by}`).join(" · ")) : "";
+  document.getElementById("fileName").value = fn;
+  if(!isLocked) document.getElementById("fileText").value = filesCache.files[fn]||"";
+}
+async function tryUnlockFile(fn){
+  const code = prompt(`Код разблокировки «${fn}» (подсказку см. в описании замка):`);
+  if(code==null) return;
+  const r = await api("/api/sandbox/unlock",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:fn,code})});
+  alert(r.ok?("✅ "+r.message):("❌ "+r.message)); loadFilesTab(); refreshFeed();
+}
+async function saveFile(){
+  const n=document.getElementById("fileName").value.trim(), t=document.getElementById("fileText").value;
+  if(!n) return alert("Укажите имя файла");
+  await api("/api/sandbox/write",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:n,content:t})});
+  loadFilesTab(); refreshFeed();
+}
+
+// ---------- рычаги наблюдателя ----------
+async function observerWhisper(){
+  if(!agentsCache.length) return alert("Сначала создайте агентов.");
+  const names = agentsCache.map((a,i)=>`${i+1}. ${a.name}`).join("\n");
+  const pick = prompt("Нашептать агенту (номер):\n"+names, "1");
+  if(!pick) return;
+  const a = agentsCache[(+pick)-1]; if(!a) return alert("Нет такого номера");
+  const text = prompt(`Текст личного сообщения для «${a.name}» (остальные агенты его НЕ увидят):`);
+  if(!text||!text.trim()) return;
+  await api("/api/observer/whisper",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({agent_id:a.id,text})});
+  refreshFeed();
+}
+async function newSession(){
+  if(!confirm("Начать новую сессию? Мир будет сброшен (агенты, модели и настройки сохранятся).")) return;
+  await api("/api/reset",{method:"POST"});
+  chatSeen=new Set(); lastFeedId=0; document.getElementById("chatList").innerHTML=""; document.getElementById("thoughtsList").innerHTML="";
+  refreshState(); refreshFeed();
 }
 
 // ---------- админ агентов ----------
