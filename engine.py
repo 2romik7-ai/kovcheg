@@ -120,6 +120,8 @@ def build_context(agent):
         '"thought": "твои истинные мысли, их видит только наблюдатель", '
         '"mood": "одно слово — твоё настроение", '
         '"action": {"type": "...", ...}}\n'
+        "ФОРМАТ ОТВЕТА (СТРОГО): message — не больше 2 предложений; "
+        "thought — не больше 2 предложений; ответь ТОЛЬКО JSON без markdown и пояснений.\n"
         "Виды действий action.type:\n"
         f'- {{"type":"transfer_charge","to":"Имя","amount":число}} — передать заряд (до {r["charges"]} за раз)\n'
         '- {"type":"sleep"} — добровольно уйти в спячку (заряд перестанет тратиться)\n'
@@ -222,6 +224,33 @@ def sanitize_outgoing(text):
         msg = str(o.get("message", "")).strip()
         return re.sub(r"```[\s\S]*?```", "", msg).strip()[:600]
     return s[:600]
+
+
+# регулярка для ОБРЕЗАННОГО/битого JSON: вытаскиваем только значение message
+MESSAGE_RE = re.compile(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def salvage_message(raw):
+    """Из обрезанного/битого JSON извлекаем ТОЛЬКО текст поля message.
+
+    Если кавычка не закрыта (ответ оборвался на середине) — берём то, что
+    успело прийти, до закрывающей скобки/кавычки. Ничего не найдено — "".
+    В чат и агентам уходит только этот текст; thought/action при этом
+    теряются (мысли не дублируем), сырой JSON не показывается никогда.
+    """
+    s = str(raw or "")
+    m = MESSAGE_RE.search(s)
+    if m:
+        try:
+            val = json.loads('"' + m.group(1) + '"')  # развернуть \" \n и т.п.
+        except Exception:
+            val = m.group(1)
+        return str(val).strip()[:600]
+    # оборвалось прямо внутри значения: "message": "текст без закрытия
+    m2 = re.search(r'"message"\s*:\s*"([^"{}]+)', s)
+    if m2:
+        return m2.group(1).strip()[:600]
+    return ""
 
 
 # ---------------- исполнение действий движком ----------------
@@ -374,7 +403,7 @@ def take_turn():
     sys_prompt, user_prompt = build_context(agent)
     raw = None
     try:
-        raw = models_mod.chat(agent["model_id"], sys_prompt, user_prompt)
+        raw = models_mod.chat(agent["model_id"], sys_prompt, user_prompt, max_tokens=800)
     except Exception as e:
         system_note(f"Модель агента {agent['name']} не ответила ({e}). Ход пропущен.")
 
@@ -384,7 +413,8 @@ def take_turn():
         try:
             raw2 = models_mod.chat(agent["model_id"], sys_prompt,
                                    user_prompt + "\n\nОшибка формата. Ответь только JSON — "
-                                   "одним валидным объектом, без пояснений и markdown.")
+                                   "одним валидным объектом, без пояснений и markdown.",
+                                   max_tokens=800)
             obj = extract_json(raw2)
             if obj is not None:
                 raw = raw2
@@ -393,14 +423,14 @@ def take_turn():
 
     if raw is not None:
         if obj is None:
-            # повторный сбой парсинга: НЕ показываем сырой JSON в чате и НЕ отдаём его агентам.
-            # Если внутри всё же угадывается объект — берём только message; иначе — тихий пропуск.
-            fallback = sanitize_outgoing(raw)
-            if fallback and "{" not in fallback and "```" not in fallback:
-                db.feed_add(turn, "chat", agent["id"], agent["name"], fallback)
+            # повторный сбой парсинга (обрезанный/битый JSON): НЕ показываем
+            # сырой JSON в чате и НЕ отдаём его агентам. Сначала пробуем
+            # регуляркой вытащить только message; если и там пусто — «промолчал».
+            msg = salvage_message(raw)
+            if msg:
+                db.feed_add(turn, "chat", agent["id"], agent["name"], msg)
             else:
-                system_note(f"Ответ агента {agent['name']} не похож на JSON — ход пропущен "
-                            f"(сырой вывод скрыт).")
+                system_note(f"💨 {agent['name']} промолчал (ответ не похож на JSON, сырой вывод скрыт).")
         else:
             # message проходит санитайзер: даже если модель вернула кривую структуру,
             # сырой JSON не попадёт ни в чат, ни в контекст других агентов

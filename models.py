@@ -97,7 +97,7 @@ def _resolve(model_id):
     return base_url, api_key, m["model"], m.get("name", m["model"])
 
 
-def chat(model_id, system_prompt, user_prompt, temperature=0.9, max_tokens=700):
+def chat(model_id, system_prompt, user_prompt, temperature=0.9, max_tokens=800):
     """Один запрос к LLM. Возвращает текст ответа."""
     base_url, api_key, model_name, _ = _resolve(model_id)
     if "ВСТАВЬТЕ" in api_key or not api_key:

@@ -110,13 +110,22 @@ def api_state():
 @app.get("/api/feed")
 def api_feed(after: int = 0):
     rows = db.feed_since(after, 300)
+    # мысли — только наблюдателю; агенты этот эндпоинт не используют.
+    # Дополнительная страховка: в записях чата/личек никогда не бывает сырого JSON
+    # (движок фильтрует их на записи), а thought не попадает в kind=chat.
     return {"rows": rows, "last": rows[-1]["id"] if rows else after}
 
 
 # ---------------- озвучка (edge-tts, кэш в SQLite) ----------------
 @app.get("/api/tts/voices")
 def api_tts_voices():
-    return {"voices": [{"id": v, "name": n} for v, n in tts.VOICES],
+    # основные (Dmitry/Svetlana) + все русские голоса установленной edge-tts
+    seen, out = set(), []
+    for v, n in list(tts.VOICES) + tts.extra_ru_voices():
+        if v not in seen:
+            seen.add(v)
+            out.append({"id": v, "name": n})
+    return {"voices": out,
             "default_male": tts.DEFAULT_MALE, "default_female": tts.DEFAULT_FEMALE}
 
 

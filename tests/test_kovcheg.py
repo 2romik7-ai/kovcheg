@@ -81,7 +81,7 @@ class FakeModelsModule:
         self.replies = list(replies)
         self.calls = []
 
-    def chat(self, model_id, sys_prompt, user_prompt):
+    def chat(self, model_id, sys_prompt, user_prompt, **kwargs):
         self.calls.append((sys_prompt, user_prompt))
         if not self.replies:
             raise AssertionError("нет больше заготовленных ответов")
@@ -134,17 +134,62 @@ class TestThoughtIsolation(unittest.TestCase):
         self.assertFalse(any("ТОЛЬКОВМЫСЛЯХ" in t for t in texts))
 
     def test_double_failure_raw_json_hidden(self):
-        leak = '{"message": "ВИДИМОЕСООБЩЕНИЕ", "thought": "СПРЯТАННАЯМЫСЛЬ"'  # битый JSON дважды
+        # битый/обрезанный JSON дважды: в чат уходит ТОЛЬКО message из salvage,
+        # thought и сырой JSON — никогда
+        leak = '{"message": "ВИДИМОЕСООБЩЕНИЕ", "thought": "СПРЯТАННАЯМЫСЛЬ"'
         fake = FakeModelsModule([leak, leak])
         engine.models_mod.chat = fake.chat
         engine.take_turn()
         rows = self._feed()
+        chats = [r["text"] for r in rows if r["kind"] == "chat"]
+        self.assertIn("ВИДИМОЕСООБЩЕНИЕ", chats)   # message спасён регуляркой
+        for t in chats:
+            self.assertNotIn('"message"', t)       # сырой JSON не показан
+            self.assertNotIn("СПРЯТАННАЯМЫСЛЬ", t)  # мысль не просочилась
         for r in rows:
-            if r["kind"] == "chat":
-                self.assertNotIn('"message"', r["text"] or "")
-                self.assertNotIn("ВИДИМОЕСООБЩЕНИЕ", r["text"] or "")
             if r["kind"] != "thought":
                 self.assertNotIn("СПРЯТАННАЯМЫСЛЬ", r["text"] or "")
+        # мысли при сбое НЕ создаются (не дублируются)
+        self.assertEqual([r for r in rows if r["kind"] == "thought"], [])
+
+    def test_truncated_mid_message_salvaged(self):
+        # ответ оборвался прямо внутри значения message (без закрывающей кавычки)
+        raw = '{"message": "ОБОРВАНО_НА_СЕРЕДИНЕ текста'
+        fake = FakeModelsModule([raw, raw])
+        engine.models_mod.chat = fake.chat
+        engine.take_turn()
+        rows = self._feed()
+        chats = [r["text"] for r in rows if r["kind"] == "chat"]
+        self.assertTrue(any(t.startswith("ОБОРВАНО_НА_СЕРЕДИНЕ") for t in chats), chats)
+        for t in chats:
+            self.assertNotIn("{", t)
+
+    def test_nothing_parseable_agent_silent(self):
+        # вообще не JSON дважды -> системная пометка «промолчал», сырой вывод скрыт
+        fake = FakeModelsModule(["я не буду отвечать JSON", "и снова не JSON без скобок"])
+        engine.models_mod.chat = fake.chat
+        engine.take_turn()
+        rows = self._feed()
+        self.assertEqual([r for r in rows if r["kind"] == "chat"], [])
+        self.assertTrue(any("промолчал" in (r["text"] or "")
+                            for r in rows if r["kind"] == "system"))
+        for r in rows:
+            self.assertNotIn("я не буду отвечать JSON", r["text"] or "" if r["kind"] != "system" else "")
+
+    def test_thought_not_duplicated_on_failures(self):
+        # успешный ход с мыслью, затем два сбоя подряд — предыдущая мысль не повторяется
+        good = json.dumps({"message": "первая реплика", "thought": "ПЕРВАЯМЫСЛЬ",
+                           "action": {"type": "none"}})
+        broken = '{"message": "вторая", "thought": "ВТОРАЯМЫСЛЬ"'
+        fake = FakeModelsModule([good, broken, broken])
+        engine.models_mod.chat = fake.chat
+        engine.take_turn()
+        engine.take_turn()
+        engine.take_turn()
+        thoughts = [r["text"] for r in self._feed() if r["kind"] == "thought"]
+        self.assertEqual(len(thoughts), 1)
+        self.assertIn("ПЕРВАЯМЫСЛЬ", thoughts[0])
+        self.assertFalse(any("ВТОРАЯМЫСЛЬ" in t for t in thoughts))
 
     def test_message_containing_json_is_cleaned(self):
         # message сам содержит JSON — sanitize вынет только текст сообщения
@@ -184,6 +229,54 @@ class TestThoughtIsolation(unittest.TestCase):
         # мысли в контексты других агентов не попадают
         self.assertNotIn("хитрый план", ctx_liya)
         self.assertNotIn("хитрый план", ctx_mark)
+
+
+class TestRequirements(unittest.TestCase):
+    def test_multipart_and_edgetts_present(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "requirements.txt"), encoding="utf-8") as f:
+            lines = [x.strip().lower() for x in f if x.strip()]
+        self.assertTrue(any(l.startswith("python-multipart") for l in lines), lines)
+        self.assertTrue(any(l.startswith("edge-tts") for l in lines), lines)
+
+    def test_version_badge_in_ui(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "static", "index.html"), encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn("v2.2", html)
+
+
+class TestSalvageMessage(unittest.TestCase):
+    def test_closed_value(self):
+        raw = 'много текста {"message": "привет мир", "thought": "секрет"'
+        self.assertEqual(engine.salvage_message(raw), "привет мир")
+
+    def test_escapes(self):
+        raw = '{"message": "он сказал \\"привет\\"", "thought": "x"'
+        self.assertIn('"привет"', engine.salvage_message(raw))
+
+    def test_unclosed_value(self):
+        raw = '{"message": "текст оборвался'
+        self.assertEqual(engine.salvage_message(raw), "текст оборвался")
+
+    def test_no_message(self):
+        self.assertEqual(engine.salvage_message("совсем не json"), "")
+        self.assertEqual(engine.salvage_message(None), "")
+
+
+class TestModelCallLimits(unittest.TestCase):
+    def test_max_tokens_800(self):
+        import inspect
+        import models as models_mod
+        sig = inspect.signature(models_mod.chat)
+        self.assertEqual(sig.parameters["max_tokens"].default, 800)
+
+    def test_system_prompt_limits(self):
+        _reset_world()
+        aid = db.agent_add("Ной", "м", "", "прагматик", "цель", "fake", 3.0, 10.0)
+        sys_p, user_p = engine.build_context(db.agent_get(aid))
+        self.assertIn("не больше 2 предложений", sys_p)
+        self.assertIn("ТОЛЬКО JSON", sys_p)
 
 
 class TestChargeDrain(unittest.TestCase):

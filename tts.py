@@ -15,12 +15,34 @@ import threading
 
 import db
 
+# русские голоса edge-tts. По чек-листу: м = ru-RU-DmitryNeural,
+# ж = ru-RU-SvetlanaNeural. Список пополняется автоматически из списка
+# голосов edge-tts (фильтр ru-*), если Microsoft добавит новые.
 VOICES = [
     ("ru-RU-DmitryNeural", "Мужской — Дмитрий (по умолчанию для «м»)"),
     ("ru-RU-SvetlanaNeural", "Женский — Светлана (по умолчанию для «ж»)"),
-    ("ru-RU-DaryaVivasoftA", "Женский — Дарья (альтернативный)"),
-    ("uk-UA-PolinaNeural", "Украинский — Полина (экзотика)"),
 ]
+
+
+def extra_ru_voices():
+    """Дополнительные русские голоса из установленной edge-tts (кэшируем)."""
+    global _EXTRA_CACHE
+    if _EXTRA_CACHE is not None:
+        return _EXTRA_CACHE
+    try:
+        import asyncio
+        import edge_tts
+        known = {v for v, _ in VOICES}
+        items = asyncio.run(edge_tts.list_voices())
+        _EXTRA_CACHE = [(v["ShortName"], f"Русский — {v.get('Gender','?')} {v['ShortName'].split('-')[-1]}")
+                        for v in items
+                        if v["ShortName"].startswith("ru-") and v["ShortName"] not in known]
+    except Exception:
+        _EXTRA_CACHE = []
+    return _EXTRA_CACHE
+
+
+_EXTRA_CACHE = None
 DEFAULT_MALE = "ru-RU-DmitryNeural"
 DEFAULT_FEMALE = "ru-RU-SvetlanaNeural"
 
