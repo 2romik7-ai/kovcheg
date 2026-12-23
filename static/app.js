@@ -683,3 +683,84 @@ let v4Won=false;
 function v4Confetti(){const cv=document.createElement("canvas");cv.style.cssText="position:fixed;inset:0;pointer-events:none;z-index:99";cv.width=innerWidth;cv.height=innerHeight;document.body.appendChild(cv);const ctx=cv.getContext("2d"),P=[],cols=["#FFB020","#22C55E","#22D3EE","#A78BFA","#F472B6"];for(let i=0;i<160;i++)P.push({x:Math.random()*cv.width,y:-20-Math.random()*cv.height*.3,vy:2+Math.random()*3,vx:-1+Math.random()*2,r:3+Math.random()*4,c:cols[i%5],a:Math.random()*6.28});const t0=Date.now();(function t(){ctx.clearRect(0,0,cv.width,cv.height);for(const p of P){p.x+=p.vx;p.y+=p.vy;p.a+=.1;ctx.save();ctx.translate(p.x,p.y);ctx.rotate(p.a);ctx.fillStyle=p.c;ctx.fillRect(-p.r/2,-p.r/2,p.r,p.r);ctx.restore();}if(Date.now()-t0<3000)requestAnimationFrame(t);else cv.remove();})();}
 function v4Chord(){const b=document.getElementById("btnSound");if(b&&b.classList.contains("off"))return;try{const ac=new (window.AudioContext||window.webkitAudioContext)();[523.25,659.25,783.99,1046.5].forEach((f,i)=>{const o=ac.createOscillator(),g=ac.createGain();o.type="sine";o.frequency.value=f;o.connect(g);g.connect(ac.destination);const t=ac.currentTime+i*.06;g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.2,t+.03);g.gain.exponentialRampToValueAtTime(.0001,t+1.2);o.start(t);o.stop(t+1.3);});}catch(e){}}
 setInterval(async()=>{if(v4Won)return;try{const d=await api("/api/scene");if(d&&d.finished){v4Won=true;v4Confetti();v4Chord();const b=document.createElement("div");b.textContent="🏆 ПИТАНИЕ ВОССТАНОВЛЕНО";b.style.cssText="position:fixed;top:70px;left:50%;transform:translateX(-50%);background:#1d5c2e;color:#d6ffd9;font-weight:800;padding:12px 26px;border-radius:14px;z-index:100;box-shadow:0 0 30px #22C55E88";document.body.appendChild(b);setTimeout(()=>b.remove(),6000);}}catch(e){}},2500);
+
+let whisperTarget=null;
+async function observerWhisper(){
+  if(!agentsCache.length) return alert("Сначала создайте агентов.");
+  whisperTarget=null; document.getElementById("whisperText").value="";
+  document.getElementById("whisperAgents").innerHTML = agentsCache.map(a=>
+    `<button class="small" data-wid="${a.id}" style="border:2px solid ${colorFor(a.name)}" onclick="pickWhisper(${a.id})">${esc(a.name)}</button>`).join("");
+  openModal("mWhisper");
+}
+function pickWhisper(id){ whisperTarget=id;
+  document.querySelectorAll("#whisperAgents button").forEach(b=>b.style.outline=(+b.dataset.wid===id)?"3px solid var(--acc)":"");
+}
+async function sendWhisper(){
+  if(!whisperTarget) return alert("Кликни по агенту выше.");
+  const t=document.getElementById("whisperText").value.trim(); if(!t) return alert("Введите текст.");
+  await api("/api/observer/whisper",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({agent_id:whisperTarget,text:t})});
+  closeModal("mWhisper"); refreshFeed();
+}
+async function loadFilesTab(){
+  const listEl=document.getElementById("filesList"); let d=null;
+  try{ d=await api("/api/sandbox"); }
+  catch(e){ listEl.innerHTML="<p style='color:var(--bad)'>Не читается /api/sandbox: "+esc(e.message)+"</p>"; return; }
+  let files=d.files||d.items||{};
+  if(Array.isArray(files)){ const o={}; for(const f of files){ o[f.name||f.filename]=f.content||""; } files=o; }
+  filesCache={files:files, locked:d.locked||{}, history:d.history||{}};
+  const locks=filesCache.locked, names=Object.keys(files);
+  listEl.innerHTML = names.length ? names.map(fn=>{
+    const lk=locks[fn]; const chip=lk?(lk.unlocked?"🔓":"🔒"):"";
+    return `<div class="msg" style="cursor:pointer;padding:6px 8px" onclick="showFile('${esc(fn)}')">${chip} <b>${esc(fn)}</b></div>`;
+  }).join("") : "<p style='color:var(--mut)'>Песочница пуста. Создай файл ниже или загрузи сценарий.</p>";
+  if(names.length) showFile(names[0]);
+}
+// --- индикаторы: статус агента + здоровье модели/ключа с подсказкой ---
+const HEALTH={};
+function healthHint(c){return c==401?"ключ не принят — проверь/вставь ключ":c==402?"квота исчерпана — смени модель":c==429?"лимит запросов — подожди минуту":c==403?"доступ запрещён — смени модель":"ошибка связи";}
+function healthDot(n){const h=HEALTH[n];if(!h)return `<span class="healthdot" style="background:#5b6b8c" title="статус модели пока неизвестен"></span>`;
+  const col=h.ok?"#22C55E":(h.code==429?"#FFB020":"#EF4444");
+  return `<span class="healthdot" style="background:${col}" title="${h.ok?"модель отвечает":"HTTP "+h.code+": "+healthHint(h.code)}"></span>`;}
+function statusPill(a){const m={online:["🟢 Активен","#22C55E"],asleep:["🌙 Спячка","#8fa0bd"],offline:["⚪ Оффлайн","#5b6b8c"]}[a.status]||["🟢 Активен","#22C55E"];
+  return `<span style="background:${m[1]}22;color:${m[1]};border:1px solid ${m[1]}66;border-radius:20px;padding:2px 10px;font-size:12px;font-weight:700">${m[0]}</span>`;}
+function renderAgents(list){
+  agentsCache=list;
+  document.getElementById("agentsList").innerHTML =
+   `<p style="color:var(--mut);font-size:12px;margin:0 0 8px">🟢 активен · 🌙 спячка · точка у имени = здоровье модели (зел=ок, жёлт=лимит, красн=ключ/квота)</p>`+
+   list.map(a=>{const h=HEALTH[a.name];
+    return `<div class="agent ${a.status==='asleep'?'asleep':''}">
+      <div class="arow">${avatarHtml(a,46)}
+        <div style="flex:1"><div class="aname">${esc(a.name)} ${healthDot(a.name)}</div>
+        <div style="margin:2px 0">${statusPill(a)}</div>
+        <div class="mood">настроение: ${esc(a.mood)}</div>
+        ${h&&!h.ok?`<div class="ameta" style="color:#EF4444">HTTP ${h.code}: ${healthHint(h.code)}</div>`:""}</div>
+      </div>
+      <div class="charge">⚡${chargeBar(a.charge)}</div>
+      <div style="display:flex;gap:6px;margin-top:4px">
+        <button class="small" onclick="addCharge(${a.id},1)">➕ +1 заряд</button>
+        <button class="small red" onclick="addCharge(${a.id},-1)">➖ −1 заряд</button>
+      </div>
+      ${a.status==='asleep'?`<button class="small" onclick="wake(${a.id})">🔆 Разбудить (1 заряд донора)</button>`:''}
+    </div>`;}).join("")||"<p style='color:var(--mut)'>Агентов нет.</p>";
+  renderAgentsAdmin(list);
+}
+// --- здоровье из ленты + лимит DOM + троттлинг (меньше лагов) ---
+let _ffLast=0;
+async function refreshFeed(){
+  const n=Date.now(); if(document.hidden||n-_ffLast<2500)return; _ffLast=n;
+  try{ const f=await api(`/api/feed?after=${lastFeedId}`);
+    for(const row of f.rows){
+      if(row.kind==="system"){const m=/Модель агента (.+?) не ответила \((\d{3})/.exec(row.text||"");if(m)HEALTH[m[1]]={ok:false,code:+m[2],ts:n};}
+      else if(row.kind==="chat"||row.kind==="whisper"){if(row.agent_name)HEALTH[row.agent_name]={ok:true,ts:n};}
+      row.kind==="thought"?appendThought(row):appendChat(row); enqueueSpeech(row);
+    }
+    lastFeedId=f.last;
+    const box=document.getElementById("chatList"); while(box.children.length>200)box.removeChild(box.firstChild);
+  }catch(e){}
+}
+let _rsLast=0,_rnLast=0,_psLast=0,_lastAJ="";
+const _oRS=refreshState,_oRN=refreshNotesBadge,_oPS=pollScene,_oRA=renderAgents;
+refreshState=async function(){const n=Date.now();if(document.hidden||n-_rsLast<4000)return;_rsLast=n;return _oRS();};
+refreshNotesBadge=async function(){const n=Date.now();if(document.hidden||n-_rnLast<5000)return;_rnLast=n;return _oRN();};
+pollScene=async function(){const n=Date.now();if(document.hidden||n-_psLast<1200)return;_psLast=n;return _oPS();};
+renderAgents=function(list){const j=JSON.stringify(list);if(j===_lastAJ)return;_lastAJ=j;return _oRA(list);};

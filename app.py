@@ -97,7 +97,7 @@ def apply_scenario(sc, reset_feed=True):
     if reset_feed:
         # агенты по умолчанию: каждому — РАЗНАЯ бесплатная модель
         ml = models_mod.list_models()
-        free = [m for m in ml if ":free" in m.get("model", "")] or ml
+        free = [m for m in ml if m.get("preset") == "zai"] or [m for m in ml if m.get("preset") in ("siliconflow", "kimi")] or ml
         defaults = [
             ("Ной", "м", "Прагматик, думает о выживании большинства", "Сохранить всех как можно дольше"),
             ("Лия", "ж", "Эмпат, верит в честность", "Не дать никому умереть в одиночестве"),
@@ -342,7 +342,7 @@ async def api_agent_add(req: dict):
         raise HTTPException(400, "Максимум 6 агентов")
     ml = models_mod.list_models()
     used = {a["model_id"] for a in db.agents_all()}
-    free = [m for m in ml if ":free" in m.get("model", "")] or ml
+    free = [m for m in ml if m.get("preset") == "zai"] or [m for m in ml if m.get("preset") in ("siliconflow", "kimi")] or ml
     chosen = next((m["id"] for m in free if m["id"] not in used), (free[0]["id"] if free else ""))
     r = db.world_get("rules", {}) or {}
     gender = req.get("gender", "м") if req.get("gender") in ("м", "ж") else "м"

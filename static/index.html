@@ -244,6 +244,16 @@ h1.logo{color:var(--acc)}
   <button onclick="closeModal('mAgent')">Отмена</button>
 </div></div>
 
+<div class="modal" id="mWhisper"><div class="mbox">
+  <h2>🤫 Нашептать агенту</h2>
+  <p style="color:var(--mut)">Кликни по агенту — сообщение получит только он.</p>
+  <div id="whisperAgents" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px"></div>
+  <label>Текст (остальные агенты его НЕ увидят)</label>
+  <textarea id="whisperText" rows="3"></textarea>
+  <br><br><button class="primary" onclick="sendWhisper()">🤫 Отправить лично</button>
+  <button onclick="closeModal('mWhisper')">Закрыть</button>
+</div></div>
+
 <script src="/static/app.js"></script>
 </body>
 </html>
