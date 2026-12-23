@@ -1,0 +1,47 @@
+active_preset: openrouter
+presets:
+  openrouter:
+    base_url: https://openrouter.ai/api/v1
+    api_key: ВСТАВЬТЕ_СЮДА_ВАШ_КЛЮЧ
+    models:
+    - name: DeepSeek (бесплатно)
+      model: deepseek/deepseek-chat-v3-0324:free
+    - name: Llama 3.3 (бесплатно)
+      model: meta-llama/llama-3.3-70b-instruct:free
+    - name: Gemma 3 (бесплатно)
+      model: google/gemma-3-27b-it:free
+  ollama:
+    base_url: http://localhost:11434/v1
+    api_key: ollama
+    models:
+    - name: Llama 3 (локально)
+      model: llama3
+    - name: Mistral (локально)
+      model: mistral
+    - name: Phi-3 (локально)
+      model: phi3
+models:
+- id: deepseek_free
+  name: DeepSeek (бесплатно)
+  preset: openrouter
+  model: deepseek/deepseek-chat-v3-0324:free
+- id: llama_free
+  name: Llama 3.3 (бесплатно)
+  preset: openrouter
+  model: meta-llama/llama-3.3-70b-instruct:free
+- id: gemma_free
+  name: Gemma 3 (бесплатно)
+  preset: openrouter
+  model: google/gemma-3-27b-it:free
+- id: llama_local
+  name: Llama 3 (Ollama)
+  preset: ollama
+  model: llama3
+- id: mistral_local
+  name: Mistral (Ollama)
+  preset: ollama
+  model: mistral
+- id: phi_local
+  name: Phi-3 (Ollama)
+  preset: ollama
+  model: phi3

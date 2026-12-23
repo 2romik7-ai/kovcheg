@@ -1,0 +1,15 @@
+services:
+  kovcheg:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./models.yaml:/app/models.yaml     # ваш ключ всегда под рукой
+      - ./sandbox:/app/sandbox             # файлы станции не теряются
+      - kovcheg-data:/app/data             # база SQLite (сессии)
+    environment:
+      - KOVCHEG_DB=/app/data/kovcheg.db
+    restart: unless-stopped
+
+volumes:
+  kovcheg-data:

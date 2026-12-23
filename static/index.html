@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>КОВЧЕГ — песочница ИИ-агентов</title>
+<style>
+:root{--bg:#0e1420;--panel:#161f30;--panel2:#1c2740;--txt:#e8edf6;--mut:#8fa0bd;
+--acc:#4da3ff;--warn:#ffb454;--ok:#5fd38a;--bad:#ff6b6b;--line:#26324a}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Segoe UI",Arial,sans-serif;background:var(--bg);color:var(--txt);font-size:16px}
+button{cursor:pointer;border:none;border-radius:10px;padding:10px 16px;font-size:15px;background:var(--panel2);color:var(--txt)}
+button.primary{background:var(--acc);color:#04121f;font-weight:700}
+button.green{background:var(--ok);color:#04140b;font-weight:700}
+button.red{background:var(--bad);color:#1f0606;font-weight:700}
+button.small{padding:5px 10px;font-size:13px}
+input,textarea,select{background:#0c1320;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:9px;font-size:15px;width:100%}
+label{color:var(--mut);font-size:14px;display:block;margin:8px 0 3px}
+header{display:flex;gap:10px;align-items:center;padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:22px;margin:0 12px 0 0;letter-spacing:2px}
+.badge{background:var(--panel2);border-radius:20px;padding:4px 12px;color:var(--mut);font-size:14px}
+main{display:grid;grid-template-columns:300px 1fr 340px;gap:12px;padding:12px;height:calc(100vh - 70px)}
+.col{background:var(--panel);border-radius:14px;padding:12px;overflow-y:auto}
+.col h2{font-size:17px;margin:2px 0 10px;color:var(--mut)}
+.agent{background:var(--panel2);border-radius:12px;padding:10px;margin-bottom:10px;transition:opacity .4s}
+.agent.asleep{opacity:.35;filter:grayscale(.9)}
+.arow{display:flex;gap:10px;align-items:center}
+.avatar{width:46px;height:46px;border-radius:50%;object-fit:cover;background:#2a3b5e;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px;color:#bcd3f5;flex:none}
+.aname{font-weight:700}
+.ameta{color:var(--mut);font-size:13px}
+.charge{font-size:20px;letter-spacing:2px;color:var(--warn);margin-top:4px}
+.mood{font-size:13px;color:var(--acc)}
+.msg{background:var(--panel2);border-radius:10px;padding:8px 10px;margin-bottom:8px}
+.msg .who{font-weight:700;font-size:14px}
+.msg.event{background:#233047;color:#ffd58a}
+.msg.system{background:#1a2438;color:#9fb6dd;font-size:14px}
+.thought{border-left:4px solid var(--tc,#4da3ff);background:var(--panel2);border-radius:8px;padding:8px 10px;margin-bottom:8px}
+.thought .who{font-weight:700;font-size:14px;color:var(--tc,#4da3ff)}
+.thought.lie{background:#3a2030;border-color:#ff6b6b;box-shadow:0 0 0 1px #ff6b6b55 inset}
+.thought .liebadge{display:inline-block;background:#ff6b6b;color:#2a0606;font-size:11px;font-weight:800;border-radius:8px;padding:1px 8px;margin-left:6px;vertical-align:middle}
+.msg.whispermsg{background:#2c2340;border:1px dashed #b58affaa}
+.msg.whispermsg .who{color:#c9a6ff}
+.msg.whispermsg .tagline{font-size:12px;color:#b58aff;font-weight:700;letter-spacing:.5px}
+.chatmsg .avatar{width:34px;height:34px;font-size:15px}
+.playbtn{padding:2px 8px;font-size:12px;border-radius:8px;background:transparent;color:var(--mut);border:1px solid var(--line)}
+.playbtn:hover{color:var(--txt);border-color:var(--acc)}
+button.sound.off{opacity:.55}
+footer{display:flex;gap:8px;padding:8px 12px;background:var(--panel);border-top:1px solid var(--line)}
+footer input{flex:1}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:flex-start;justify-content:center;z-index:50;overflow-y:auto;padding:30px}
+.modal.open{display:flex}
+.mbox{background:var(--panel);border-radius:14px;padding:20px;max-width:640px;width:100%}
+.slider{display:flex;align-items:center;gap:8px;color:var(--mut);font-size:14px}
+.slider input[type=range]{width:120px}
+.switch{display:flex;align-items:center;gap:6px;color:var(--mut);font-size:14px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tab{padding:8px 14px;border-radius:10px 10px 0 0;background:transparent;color:var(--mut)}
+.tab.on{background:var(--panel2);color:var(--txt);font-weight:700}
+h1.logo{color:var(--acc)}
+@media(max-width:1100px){main{grid-template-columns:1fr;height:auto}}
+</style>
+</head>
+<body>
+<header>
+  <h1 class="logo">⛵ КОВЧЕГ</h1>
+  <button class="green" onclick="ctl('start')">▶ Старт</button>
+  <button class="red" onclick="ctl('pause')">⏸ Пауза</button>
+  <button onclick="ctl('step')">⏭ Следующий ход</button>
+  <span class="slider">Скорость: <input type="range" id="speed" min="1" max="15" value="5" onchange="setSpeed()"> сек/ход</span>
+  <span class="switch"><input type="checkbox" id="rnd" style="width:auto" onchange="toggleRnd()"> Случайные события</span>
+  <button onclick="openModal('mTask')">📝 Своя задача</button>
+  <button onclick="openModal('mScen')">📂 Загрузить сценарий</button>
+  <button onclick="openModal('mSet')">⚙ Настройки</button>
+  <button id="btnSound" class="sound off" onclick="toggleSound()" title="Озвучка реплик чата (edge-tts)">🔇 Звук выкл</button>
+  <span class="badge" id="hudTurn">ход 0</span>
+  <span class="badge" id="hudPower">⚡ станция: 40</span>
+  <span class="badge" id="hudScen"></span>
+  <span class="badge" id="hudState">пауза</span>
+</header>
+
+<div style="padding:6px 14px;display:flex;gap:8px">
+  <button class="tab on" id="tab_main" onclick="showTab('main')">🌍 Мир</button>
+  <button class="tab" id="tab_agents" onclick="showTab('agents')">👥 Агенты</button>
+  <button class="tab" id="tab_models" onclick="showTab('models')">🧠 Модели</button>
+</div>
+
+<main id="view_main">
+  <div class="col"><h2>Агенты</h2><div id="agentsList"></div></div>
+  <div class="col"><h2>Чат и события мира</h2><div id="chatList"></div></div>
+  <div class="col"><h2>Мысли (видит только наблюдатель; 🔴 = возможен обман)</h2><div id="thoughtsList"></div></div>
+</main>
+
+<div id="view_agents" style="display:none;padding:0 12px">
+  <div class="col" style="max-width:900px;margin:0 auto"><h2>Агенты — создать / редактировать / удалить</h2>
+    <div id="agentsAdmin"></div>
+    <button class="primary" onclick="openAgentForm()">➕ Создать агента</button>
+  </div>
+</div>
+
+<div id="view_models" style="display:none;padding:0 12px">
+  <div class="col" style="max-width:900px;margin:0 auto"><h2>Модели</h2>
+    <div id="presetBox"></div><hr style="border-color:var(--line)"><div id="modelsAdmin"></div>
+    <h2>Добавить модель</h2>
+    <div class="grid2">
+      <div><label>Название (для себя)</label><input id="nm_name" placeholder="Моя модель"></div>
+      <div><label>Пресет</label><select id="nm_preset"><option value="openrouter">OpenRouter</option><option value="ollama">Ollama</option></select></div>
+      <div><label>Имя модели в API</label><input id="nm_model" placeholder="например mistralai/mistral-7b-instruct:free"></div>
+      <div style="display:flex;align-items:flex-end"><button class="primary" onclick="addModel()">➕ Добавить</button></div>
+    </div>
+  </div>
+</div>
+
+<footer>
+  <input id="userMsg" placeholder="Реплика от наблюдателя (попадёт в чат как событие)…" onkeydown="if(event.key==='Enter')sendUser()">
+  <button class="primary" onclick="sendUser()">Отправить в мир</button>
+</footer>
+
+<!-- Своя задача -->
+<div class="modal" id="mTask"><div class="mbox">
+  <h2>📝 Своя задача</h2>
+  <p style="color:var(--mut)">Опишите событие или задачу — оно мгновенно попадёт в мир, и агенты начнут на него реагировать.</p>
+  <textarea id="taskText" rows="4" placeholder="Например: в соседнем отсеке обнаружен работающий генератор, но для запуска нужны детали из трёх файлов."></textarea>
+  <br><br><button class="primary" onclick="injectTask()">Вбросить в мир</button>
+  <button onclick="closeModal('mTask')">Закрыть</button>
+</div></div>
+
+<!-- Сценарии -->
+<div class="modal" id="mScen"><div class="mbox">
+  <h2>📂 Сценарии</h2>
+  <div id="scenList"></div>
+  <hr style="border-color:var(--line)">
+  <label>…или загрузите свой файл .yaml / .txt (YAML с полем name):</label>
+  <input type="file" id="scenFile" accept=".yaml,.yml,.txt">
+  <br><br><button class="primary" onclick="uploadScenario()">Загрузить сценарий</button>
+  <button onclick="closeModal('mScen')">Закрыть</button>
+</div></div>
+
+<!-- Настройки -->
+<div class="modal" id="mSet"><div class="mbox">
+  <h2>⚙ Настройки</h2>
+  <p style="color:var(--mut)">Здесь то, что обычно правят в файлах. Осторожно!</p>
+  <div class="grid2">
+    <div><label>Стартовый заряд каждого агента</label><input id="st_charge" type="number" step="0.5" value="3"></div>
+    <div><label>Ходов на 1 заряд</label><input id="st_moves" type="number" step="1" value="10"></div>
+  </div>
+  <label>Легенда мира (что читают все агенты)</label>
+  <textarea id="st_intro" rows="5"></textarea>
+  <br><br><button class="primary" onclick="saveSettings()">Сохранить</button>
+  <button onclick="closeModal('mSet')">Закрыть</button>
+</div></div>
+
+<!-- Форма агента -->
+<div class="modal" id="mAgent"><div class="mbox">
+  <h2 id="agTitle">Новый агент</h2>
+  <input type="hidden" id="ag_id">
+  <div class="grid2">
+    <div><label>Имя</label><input id="ag_name"></div>
+    <div><label>Пол</label><select id="ag_gender"><option value="м">мужской</option><option value="ж">женский</option></select></div>
+    <div><label>Характер</label><input id="ag_personality" placeholder="например: хитрый миротворец"></div>
+    <div><label>Личная цель</label><input id="ag_goal" placeholder="чего хочет этот агент"></div>
+    <div><label>Модель</label><select id="ag_model"></select></div>
+    <div><label>Голос озвучки</label><select id="ag_voice"></select></div>
+    <div><label>Заряд сейчас</label><input id="ag_charge" type="number" step="0.5"></div>
+  </div>
+  <label>Аватар</label>
+  <div id="avatarPick" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"></div>
+  <input type="file" id="ag_avatar_file" accept=".png,.jpg,.jpeg">
+  <button class="small" onclick="uploadAvatar()">Загрузить свой аватар</button>
+  <br><br><button class="primary" onclick="saveAgent()">Сохранить</button>
+  <button onclick="closeModal('mAgent')">Отмена</button>
+</div></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,128 @@
+# -*- coding: utf-8 -*-
+"""КОВЧЕГ — модели. Читает models.yaml, умеет добавлять/удалять модели,
+переключать пресеты (OpenRouter / Ollama) и обращаться к OpenAI-совместимому API."""
+import os
+import threading
+import requests
+import yaml
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MODELS_FILE = os.path.join(HERE, "models.yaml")
+_lock = threading.Lock()
+
+DEFAULT_PRESETS = {
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key": "ВСТАВЬТЕ_СЮДА_ВАШ_КЛЮЧ",
+    },
+    "ollama": {
+        "base_url": "http://localhost:11434/v1",
+        "api_key": "ollama",
+    },
+}
+
+
+def load():
+    with _lock:
+        try:
+            with open(MODELS_FILE, encoding="utf-8") as f:
+                data = yaml.safe_load(f) or {}
+        except Exception:
+            data = {}
+        data.setdefault("active_preset", "openrouter")
+        data.setdefault("presets", dict(DEFAULT_PRESETS))
+        data.setdefault("models", [])
+        return data
+
+
+def save(data):
+    with _lock:
+        with open(MODELS_FILE, "w", encoding="utf-8") as f:
+            yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
+
+
+def get_model(model_id):
+    d = load()
+    for m in d["models"]:
+        if m.get("id") == model_id:
+            return m
+    return None
+
+
+def list_models():
+    return load()["models"]
+
+
+def add_model(mid, name, preset, model):
+    d = load()
+    d["models"] = [m for m in d["models"] if m.get("id") != mid]
+    d["models"].append({"id": mid, "name": name, "preset": preset, "model": model})
+    save(d)
+
+
+def remove_model(mid):
+    d = load()
+    d["models"] = [m for m in d["models"] if m.get("id") != mid]
+    save(d)
+
+
+def set_active_preset(preset):
+    d = load()
+    d["active_preset"] = preset
+    save(d)
+
+
+def update_preset(preset, base_url=None, api_key=None):
+    d = load()
+    p = d["presets"].setdefault(preset, {})
+    if base_url is not None:
+        p["base_url"] = base_url
+    if api_key is not None:
+        p["api_key"] = api_key
+    save(d)
+
+
+def _resolve(model_id):
+    """Возвращает (base_url, api_key, model_name) для агента."""
+    d = load()
+    m = get_model(model_id) or (d["models"][0] if d["models"] else None)
+    if m is None:
+        raise RuntimeError("Нет ни одной модели. Добавьте модель на странице «Модели».")
+    preset = m.get("preset") or d.get("active_preset", "openrouter")
+    # если запрошен другой активный пресет — перекрываем url/key текущим активным?
+    # Нет: модель жёстко привязана к своему пресету, но ключ берём из presets.
+    p = d["presets"].get(preset) or d["presets"].get(d.get("active_preset"), {})
+    base_url = (p.get("base_url") or "").rstrip("/")
+    api_key = p.get("api_key") or "none"
+    return base_url, api_key, m["model"], m.get("name", m["model"])
+
+
+def chat(model_id, system_prompt, user_prompt, temperature=0.9, max_tokens=700):
+    """Один запрос к LLM. Возвращает текст ответа."""
+    base_url, api_key, model_name, _ = _resolve(model_id)
+    if "ВСТАВЬТЕ" in api_key or not api_key:
+        raise RuntimeError("Не вставлен ключ API. Откройте страницу «Модели» и вставьте ключ OpenRouter.")
+    # заголовок должен быть ASCII (в ключе могут быть не-ASCII символы до замены)
+    api_key = api_key.encode("utf-8", "ignore").decode("ascii", "ignore") or "none"
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    body = {
+        "model": model_name,
+        "messages": [{"role": "system", "content": system_prompt},
+                     {"role": "user", "content": user_prompt}],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    r = requests.post(f"{base_url}/chat/completions", json=body, headers=headers, timeout=120)
+    r.raise_for_status()
+    j = r.json()
+    return j["choices"][0]["message"]["content"]
+
+
+def check_connection(model_id):
+    """Проверка связи. Возвращает (ok, текст)."""
+    try:
+        ans = chat(model_id, "Ответь ровно одно слово: ОК", "Проверка связи",
+                   temperature=0, max_tokens=10)
+        return True, f"Связь есть. Модель ответила: {ans.strip()[:80]}"
+    except Exception as e:
+        return False, f"Не удалось связаться: {e}"
