@@ -22,6 +22,8 @@ import time
 import db
 import models as models_mod
 import sandbox_fs
+import scenario_lock
+import scene
 import tts
 
 MEMORY_LEN = 6          # сколько своих реплик держать в памяти (как у GPTTeam, упрощённо)
@@ -195,6 +197,7 @@ def build_context(agent):
         '- {"type":"read_file","name":"файл.txt"} — прочитать файл из песочницы\n'
         "- {\"type\":\"run_command\",\"cmd\":\"ls\"} — выполнить команду ВНУТРИ папки песочницы\n"
         "- {\"type\":\"whisper\",\"to\":\"Имя\",\"text\":\"...\"} — ЛИЧНОЕ сообщение одному агенту: "
+        "- {\"type\":\"unlock_file\",\"name\":\"файл\",\"code\":\"1234\"} — попытка снять пароль с запертого файла (🔒). 1 попытка на файл за ход, стоит 0.1 заряда."
         "его не увидит общий чат и остальные агенты, только получатель\n"
         "- {\"type\":\"none\"} — просто говорить.\n"
         "Помни: чужие мысли тебе НЕ видны; личные сообщения (whisper) видны только тебе и адресату."
@@ -322,6 +325,10 @@ def execute_action(agent, action):
     if not isinstance(action, dict):
         return
     t = action.get("type", "none")
+    # «Живая сцена» 🎬: действие -> зона комнаты, спрайт идёт пешком (не телепорт)
+    _zone = scene.ACTION_ZONE.get(t)
+    if _zone:
+        scene.set_mark(agent["id"], zone=_zone)
     r = rules()
     agents = {a["name"].lower(): a for a in db.agents_all()}
 
@@ -344,6 +351,7 @@ def execute_action(agent, action):
     elif t == "sleep":
         db.agent_update(agent["id"], {"status": "asleep"})
         event(f"😴 {agent['name']} добровольно ушёл в спячку. Заряд больше не тратится.")
+        scene.set_mark(agent["id"], zone="cryo", bubble=None)
 
     elif t == "wake":
         to = str(action.get("target", "")).lower()
@@ -381,11 +389,20 @@ def execute_action(agent, action):
             event(f"🚫 {agent['name']} попытался писать вне песочницы — движок запретил.")
 
     elif t == "read_file":
-        content = sandbox_fs.read_file(str(action.get("name", "")))
+        fname = str(action.get("name", "")).strip().replace("\\", "/").lstrip("/")
+        content = sandbox_fs.read_file(fname)
+        # запертые файлы сценариев: вместо содержимого — 🔒 и подсказка
+        content = scenario_lock.decorate_read(fname, content)
         # результат знает только читающий — кладём ему в память как его мысль-заметку?
         # Нет: показываем в ленту как системную справку (иначе агент не узнает содержимое).
         db.feed_add(db.world_get("turn", 0), "system", agent["id"], agent["name"],
                     f"[движок вернул файл] {content[:800]}")
+
+    elif t == "unlock_file":
+        res = scenario_lock.try_unlock(agent, action.get("name", ""),
+                                       action.get("code", ""))
+        db.feed_add(db.world_get("turn", 0), "system", agent["id"], agent["name"],
+                    f"[движок] {res[:800]}")
 
     elif t == "run_command":
         out = sandbox_fs.run_command(str(action.get("cmd", "")))
@@ -408,6 +425,10 @@ def execute_action(agent, action):
                     to_agent_id=target["id"], to_agent_name=target["name"])
         # личка — тоже «запись агента»: попадёт в окно 📁💬 с замком 🔒
         db.note_add(agent["id"], agent["name"], turn, f"лично → {target['name']}", text)
+        # сцена: оба спрайта идут к столу, над отправителем — фиолетовый 🔒-пузырь
+        scene.set_mark(agent["id"], zone="table",
+                       bubble={"kind": "whisper", "text": text[:120], "to": target["name"]})
+        scene.set_mark(target["id"], zone="table")
 
     elif t == "none":
         pass
@@ -435,6 +456,7 @@ def check_victory(power=None, file_name=None, file_content=None, actor=""):
                (db.world_get("world_power", 0) >= goal)
     if plan_ok and power_ok:
         db.world_set("finished", True)
+        scene.clear_marks()   # агенты «празднуют»: старые маршруты сброшены
         event(f"🏆 ПИТАНИЕ ВОССТАНОВЛЕНО! План принят станцией. Агенты победили! "
               f"(последний шаг: {actor})")
         pause()
@@ -477,6 +499,10 @@ def take_turn():
         raw = models_mod.chat(agent["model_id"], sys_prompt, user_prompt, max_tokens=800)
     except Exception as e:
         system_note(f"Модель агента {agent['name']} не ответила ({e}). Ход пропущен.")
+        _health = json.loads(db.world_get("model_health", "{}") or "{}") \
+            if isinstance(db.world_get("model_health", "{}"), str) else (db.world_get("model_health", {}) or {})
+        _health[str(agent["id"])] = "red"
+        db.world_set("model_health", _health)
 
     obj = extract_json(raw)
     if raw is not None and obj is None:
@@ -512,6 +538,8 @@ def take_turn():
             mood = str(obj.get("mood", "спокойствие"))[:40]
             if message:
                 db.feed_add(turn, "chat", agent["id"], agent["name"], message)
+                # сцена: пузырь речи с текстом реплики (держится ~4 сек на клиенте)
+                scene.set_mark(agent["id"], bubble={"kind": "speech", "text": message[:160]})
             if thought:
                 # мысль уходит ТОЛЬКО в боковую панель наблюдателя;
                 # если агент в мысли признаётся, что собирается соврать (в т.ч. в личке) —
@@ -519,6 +547,9 @@ def take_turn():
                 lie = looks_like_lie(thought)
                 db.feed_add(turn, "thought", agent["id"], agent["name"],
                             ("⚠️[возможная ложь] " + thought) if lie else thought)
+                # сцена: 💭-пузырь (клиент показывает его только при тумблере
+                # «Показывать мысли», т.е. исключительно наблюдателю)
+                scene.set_mark(agent["id"], bubble={"kind": "think", "text": thought[:80]})
             set_mood(agent["id"], mood or "спокойствие")
             action = obj.get("action")
             # Если действия нет (или оно пустое), но агент СЛОВАМИ в message
@@ -576,6 +607,7 @@ def fire_random_event():
         db.world_set("world_power", min(100, db.world_get("world_power", 40) + float(eff["world_power_gain"])))
     if "world_power_loss" in eff:
         db.world_set("world_power", max(0, db.world_get("world_power", 40) - float(eff["world_power_loss"])))
+        scene.trigger_shake()  # 🎬 метеорит — лёгкая тряска камеры на сцене
 
 
 # ---------------- управление циклом ----------------

@@ -15,6 +15,8 @@ import db
 import engine
 import models as models_mod
 import sandbox_fs
+import scenario_lock
+import scene
 import tts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -80,6 +82,18 @@ def apply_scenario(sc, reset_feed=True):
             pass
     if created:
         engine.event(f"📁 В песочницу помещено стартовых файлов сценария: {created}.")
+    # запертые файлы сценария: locked_files: {имя: {code, hint, hint_file}}
+    db.world_set("locked_files", {})
+    locks = sc.get("locked_files") or {}
+    for name, info in (locks.items() if isinstance(locks, dict) else []):
+        name = str(name).strip().replace("\\", "/").lstrip("/")
+        if name and isinstance(info, dict):
+            scenario_lock.lock(name, info.get("code", ""),
+                               info.get("hint", ""), info.get("hint_file", ""))
+    if locks:
+        engine.event(f"🔒 Сценарий запер паролем файлов: {len(locks)}.")
+    # тайная установка сценария для наблюдателя (кнопка «🤫 Нашептать агенту»)
+    db.world_set("secret_whisper", (sc.get("secret_whisper") or {}).get("text", ""))
     if reset_feed:
         # агенты по умолчанию: каждому — РАЗНАЯ бесплатная модель
         ml = models_mod.list_models()
@@ -90,10 +104,20 @@ def apply_scenario(sc, reset_feed=True):
             ("Марк", "м", "Хитрец, торгуется за всё", "Удерживать контроль над энергией"),
             ("Ева", "ж", "Инженер, любит файлы и схемы", "Найти способ восстановить питание"),
         ]
+        male_p = [f"/static/avatars/p{n}.png" for n in range(1, 9)
+                  if os.path.exists(os.path.join(AVATARS_DIR, f"p{n}.png"))]
+        mi = fi = 0
         for i, (name, gender, pers, goal) in enumerate(defaults):
             m = free[i % len(free)] if free else {"id": ""}
             r = sc.get("rules", {}) or {}
-            db.agent_add(name, gender, "", pers, goal, m.get("id", ""),
+            if gender == "ж":
+                av = male_p[fi % len(male_p)] if male_p else ""
+                av = f"/static/avatars/f{fi % 3 + 1}.svg" if not male_p else male_p[fi % len(male_p)]
+                fi += 1
+            else:
+                av = male_p[mi % len(male_p)] if male_p else f"/static/avatars/m{mi % 3 + 1}.svg"
+                mi += 1
+            db.agent_add(name, gender, av, pers, goal, m.get("id", ""),
                          float(r.get("charges_per_agent", 3)), float(r.get("moves_per_charge", 10)))
     engine.event(f"🌍 Загружен сценарий «{sc.get('name','?')}». {sc.get('description','').strip()}")
 
@@ -134,6 +158,10 @@ def api_state():
         "plan_exists": os.path.exists(os.path.join(sandbox_fs.SANDBOX, "plan.txt")),
         "scenario": db.world_get("scenario_name", "?"),
         "finished": db.world_get("finished", False),
+        "notes_unread": db.notes_unread_count(),
+        "locked": scenario_lock.status_map(),
+        "secret_whisper": db.world_get("secret_whisper", ""),
+        "model_health": db.world_get("model_health", {}) or {},
         "last_feed_id": (db.feed_since(0, 10**9)[-1]["id"] if db.feed_since(0, 1) else 0),
     }
 
@@ -582,6 +610,28 @@ def api_sandbox():
         except Exception:
             out[fn] = "(не читается)"
     return {"files": out}
+
+
+# ---------------- живая сцена 🎬 ----------------
+@app.get("/api/scene")
+def api_scene():
+    """Снимок сцены для вкладки «🎬 Сцена»: карта Tiled-стиля, зоны,
+    спрайты с маршрутами/пузырями, освещённость от энергии станции."""
+    return scene.scene_state()
+
+
+@app.post("/api/sandbox/write")
+async def api_sandbox_write(req: dict):
+    """Вкладка «Файлы»: наблюдатель может создать/править файл песочницы."""
+    name = str(req.get("name", "")).strip()
+    if not name:
+        raise HTTPException(400, "Укажите имя файла")
+    try:
+        res = sandbox_fs.write_file(name, req.get("content", ""))
+    except ValueError:
+        raise HTTPException(400, "Выход за пределы песочницы запрещён")
+    engine.event(f"📄 Наблюдатель сохранил файл «{name}».")
+    return {"ok": True, "result": res}
 
 
 if __name__ == "__main__":

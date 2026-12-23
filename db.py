@@ -16,8 +16,18 @@ def _conn():
     return c
 
 
+def _migrate(c):
+    exists = c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='agents'").fetchone()
+    if not exists:
+        return  # свежая БД — таблицы создаст executescript ниже (уже с color)
+    cols = {r["name"] for r in c.execute("PRAGMA table_info(agents)").fetchall()}
+    if "color" not in cols:
+        c.execute("ALTER TABLE agents ADD COLUMN color TEXT DEFAULT ''")
+
+
 def init_db():
     with _lock, _conn() as c:
+        _migrate(c)
         c.executescript("""
         CREATE TABLE IF NOT EXISTS agents(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -31,7 +41,8 @@ def init_db():
             status TEXT DEFAULT 'online',     -- online / asleep / offline
             mood TEXT DEFAULT 'спокойствие',
             moves_left REAL DEFAULT 10,       -- ходов до списания заряда
-            voice TEXT DEFAULT ''             -- голос озвучки edge-tts (пусто = по полу)
+            voice TEXT DEFAULT '',            -- голос озвучки edge-tts (пусто = по полу)
+            color TEXT DEFAULT ''             -- личный цвет агента (кольцо/кромка)
         );
         CREATE TABLE IF NOT EXISTS world(
             key TEXT PRIMARY KEY,
@@ -119,18 +130,29 @@ def agent_get(aid):
         return dict(r) if r else None
 
 
-def agent_add(name, gender, avatar, personality, goal, model_id, charge, moves, voice=""):
+AGENT_COLORS = ["#FFB020", "#22D3EE", "#A78BFA", "#22C55E", "#F472B6", "#60A5FA"]
+
+
+def next_color():
+    """Свой цвет каждому агенту по порядку (для кольца аватара и кромки мысли)."""
+    with _lock, _conn() as c:
+        n = c.execute("SELECT COUNT(*) AS n FROM agents").fetchone()["n"]
+    return AGENT_COLORS[int(n) % len(AGENT_COLORS)]
+
+
+def agent_add(name, gender, avatar, personality, goal, model_id, charge, moves, voice="", color=""):
+    color = color or next_color()
     with _lock, _conn() as c:
         cur = c.execute(
-            "INSERT INTO agents(name,gender,avatar,personality,goal,model_id,charge,status,mood,moves_left,voice)"
-            " VALUES(?,?,?,?,?,?,?,'online','любопытство',?,?)",
-            (name, gender, avatar, personality, goal, model_id, charge, moves, voice))
+            "INSERT INTO agents(name,gender,avatar,personality,goal,model_id,charge,status,mood,moves_left,voice,color)"
+            " VALUES(?,?,?,?,?,?,?,'online','любопытство',?,?,?)",
+            (name, gender, avatar, personality, goal, model_id, charge, moves, voice, color))
         return cur.lastrowid
 
 
 def agent_update(aid, fields):
     allowed = {"name", "gender", "avatar", "personality", "goal", "model_id",
-               "charge", "status", "mood", "moves_left", "voice"}
+               "charge", "status", "mood", "moves_left", "voice", "color"}
     keys = [k for k in fields if k in allowed]
     if not keys:
         return
