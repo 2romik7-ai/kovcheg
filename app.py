@@ -111,8 +111,7 @@ def apply_scenario(sc, reset_feed=True):
             m = free[i % len(free)] if free else {"id": ""}
             r = sc.get("rules", {}) or {}
             if gender == "ж":
-                av = male_p[fi % len(male_p)] if male_p else ""
-                av = f"/static/avatars/f{fi % 3 + 1}.svg" if not male_p else male_p[fi % len(male_p)]
+                av = male_p[fi % len(male_p)] if male_p else f"/static/avatars/f{fi % 3 + 1}.svg"
                 fi += 1
             else:
                 av = male_p[mi % len(male_p)] if male_p else f"/static/avatars/m{mi % 3 + 1}.svg"
@@ -346,10 +345,21 @@ async def api_agent_add(req: dict):
     free = [m for m in ml if ":free" in m.get("model", "")] or ml
     chosen = next((m["id"] for m in free if m["id"] not in used), (free[0]["id"] if free else ""))
     r = db.world_get("rules", {}) or {}
+    gender = req.get("gender", "м") if req.get("gender") in ("м", "ж") else "м"
+    avatar = str(req.get("avatar", ""))[:200]
+    if not avatar:
+        # v3.1: автовыбор синтетического портрета p1..p8 (или svg-заглушка)
+        have_p = [f"/static/avatars/p{n}.png" for n in range(1, 9)
+                  if os.path.exists(os.path.join(AVATARS_DIR, f"p{n}.png"))]
+        if have_p:
+            avatar = have_p[len(db.agents_all()) % len(have_p)]
+        else:
+            pref = "f" if gender == "ж" else "m"
+            avatar = f"/static/avatars/{pref}{len(db.agents_all()) % 3 + 1}.svg"
     aid = db.agent_add(
         str(req.get("name", "Агент"))[:30],
-        req.get("gender", "м") if req.get("gender") in ("м", "ж") else "м",
-        str(req.get("avatar", ""))[:200],
+        gender,
+        avatar,
         str(req.get("personality", ""))[:300],
         str(req.get("goal", ""))[:300],
         req.get("model_id") or chosen,

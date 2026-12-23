@@ -44,11 +44,16 @@ def _load_secrets():
 
 
 def _apply_secrets(data):
-    """Подмешивает ключи из secrets.yaml / ENV в данные models.yaml (в память)."""
+    """Подмешивает ключи из secrets.yaml / ENV поверх моделей.
+    Приоритет: непустой ключ прямо в models.yaml > secrets.yaml > ENV.
+    (С v3.1 чтение ключей из models.yaml возвращено как в v2.2;
+    secrets.yaml — опциональная альтернатива, не обязательная.)"""
     sec = _load_secrets()
     for name, vals in sec.items():
         p = data["presets"].setdefault(name, {})
-        if vals.get("api_key"):
+        cur = str(p.get("api_key") or "").strip()
+        # ключ прямо в models.yaml имеет приоритет (как было до v2.2.1)
+        if vals.get("api_key") and (not cur or cur == "ВСТАВЬТЕ_СЮДА_ВАШ_КЛЮЧ"):
             p["api_key"] = vals["api_key"]
         if vals.get("base_url"):
             p["base_url"] = vals["base_url"]
@@ -81,29 +86,12 @@ def load():
 
 
 def save(data):
-    """Пишет models.yaml БЕЗ ключей: секреты живут в secrets.yaml / ENV."""
+    """v3.1: пишет models.yaml как в v2.2 — ключи остаются прямо в models.yaml
+    (чтение ключей из models.yaml возвращено). secrets.yaml — опционально:
+            если файл существует, он подмешивается при чтении для пустых мест."""
     with _lock:
-        clean = json.loads(json.dumps(data, ensure_ascii=False))  # копия
-        sec = _load_secrets()
-        for name, p in (clean.get("presets") or {}).items():
-            if not isinstance(p, dict):
-                continue
-            real = (sec.get(name) or {}).get("api_key")
-            if real and p.get("api_key") == real:
-                # ключ пришёл из секретов — в models.yaml пишем заглушку
-                p["api_key"] = DEFAULT_PRESETS.get(name, {}).get("api_key", "")
-            elif name in DEFAULT_PRESETS and p.get("api_key") == DEFAULT_PRESETS[name].get("api_key"):
-                pass  # заглушка/ollama — оставляем как есть
-            else:
-                # пользователь ввёл ключ через UI — переносим в secrets.yaml,
-                # в models.yaml оставляем заглушку
-                s = sec.setdefault(name, {})
-                s["api_key"] = p.get("api_key")
-                p["api_key"] = DEFAULT_PRESETS.get(name, {}).get("api_key", "")
-        with open(SECRETS_FILE, "w", encoding="utf-8") as f:
-            yaml.safe_dump({"presets": sec}, f, allow_unicode=True, sort_keys=False)
         with open(MODELS_FILE, "w", encoding="utf-8") as f:
-            yaml.safe_dump(clean, f, allow_unicode=True, sort_keys=False)
+            yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
 
 
 def get_model(model_id):

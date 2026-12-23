@@ -138,7 +138,11 @@ function appendChat(row){
       <span style="color:#d9c7ff">${esc(row.text)}</span></div>`;
   } else {
     div.className = "msg " + (row.kind==="event"?"event":"system");
-    div.innerHTML = `<span class="who">${esc(row.agent_name)}</span> ${esc(row.text)}`;
+    // кликабельные упоминания записанных файлов → модалка «Записи агентов» на нужном файле
+    let html = `<span class="who">${esc(row.agent_name)}</span> ` + esc(row.text).replace(
+      /([A-Za-z0-9_.\-\u0430-\u044fёА-ЯЁ]+\.txt)/g,
+      '<a href="#" class="notelink" onclick="openNotes(\'$1\');return false">$1</a>');
+    div.innerHTML = html;
   }
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
@@ -192,6 +196,71 @@ async function refreshFeed(){
 }
 setInterval(refreshState, 2500);
 setInterval(refreshFeed, 1500);
+
+// ---------- 📁💬 бейдж записей + модалка «Записи агентов» ----------
+let notesPrevUnread = 0, notesCache = [];
+async function refreshNotesBadge(){
+  try{
+    const n = await api("/api/notes");
+    notesCache = n.items;
+    const b = document.getElementById("notesBadge"), c = document.getElementById("notesCount");
+    c.textContent = n.unread;
+    if(n.unread > 0){
+      b.style.display = "";
+      // пульс при +1 (новое сообщение с прошлого опроса)
+      b.classList.toggle("pulse", n.unread > notesPrevUnread);
+    } else {
+      b.style.display = "none"; b.classList.remove("pulse");
+    }
+    notesPrevUnread = n.unread;
+  }catch(e){}
+}
+setInterval(refreshNotesBadge, 3000);
+
+async function openNotes(fileName){
+  openModal("mNotes");
+  try{ await api("/api/notes/read",{method:"POST"}); }catch(e){}
+  notesPrevUnread = 0;
+  const b = document.getElementById("notesBadge");
+  if(b){ b.style.display="none"; b.classList.remove("pulse"); document.getElementById("notesCount").textContent="0"; }
+  let data = {items: notesCache};
+  try{ data = await api("/api/notes"); }catch(e){}
+  const items = data.items || [];
+  // слева: агенты (аватар+цвет+счётчик непрочитанного), справа — карточки, новые сверху
+  const byAgent = {};
+  for(const it of items){ const k = it.agent_id==null?"obs":it.agent_id; (byAgent[k]=byAgent[k]||[]).push(it); }
+  const listEl = document.getElementById("notesAgents");
+  listEl.innerHTML = Object.keys(byAgent).map(k=>{
+    const a = agentsCache.find(x=>String(x.id)===String(k));
+    const unread = byAgent[k].filter(x=>!x.read_flag).length;
+    const av = a ? avatarHtml(a,30) : `<div class="avatar" style="width:30px;height:30px;font-size:14px;background:#A78BFA33;color:#A78BFA">🛰</div>`;
+    const col = a ? colorFor(a.name) : "#A78BFA";
+    return `<div class="noteAgent" data-k="${k}" style="display:flex;gap:8px;align-items:center;padding:6px;border-radius:8px;cursor:pointer;border-left:3px solid ${col}">
+      ${av}<span style="flex:1;color:${col}">${esc(a?a.name:"наблюдатель")}</span>${unread?`<b style="color:#FFB020">${unread}</b>`:""}</div>`;
+  }).join("") || "<p style='color:var(--mut)'>Записей пока нет.</p>";
+  const render = (rows)=>{
+    document.getElementById("notesList").innerHTML = rows.map(it=>{
+      const a = agentsCache.find(x=>String(x.id)===String(it.agent_id));
+      const col = a ? colorFor(a.name) : "#A78BFA";
+      const isPrivate = String(it.filename||"").startsWith("лично");
+      const lock = isPrivate ? `<span title="личное сообщение">🔒 ${esc(it.filename)}</span>` : `📄 ${esc(it.filename)}`;
+      return `<div class="notecard slide-in" data-file="${esc(it.filename)}" style="border-left:3px solid ${col};background:var(--panel2);border-radius:10px;padding:10px">
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+          ${a?avatarHtml(a,28):""}
+          <b style="color:${col}">${esc(it.agent_name)}</b>
+          <span style="color:var(--mut)">· ход ${it.turn} · ${lock}</span>
+        </div>
+        <pre style="white-space:pre-wrap;word-break:break-word;margin:0;font-family:inherit;background:#0c1320;border-radius:8px;padding:10px;max-height:340px;overflow:auto">${esc(it.content)}</pre>
+      </div>`;
+    }).join("") || "<p style='color:var(--mut)'>Пусто.</p>";
+    if(fileName){
+      const el = document.querySelector(`#notesList .notecard[data-file="${CSS.escape(fileName)}"]`);
+      if(el){ el.scrollIntoView({block:"start"}); el.style.outline="2px solid #FFB020"; setTimeout(()=>el.style.outline="",2500); }
+    }
+  };
+  render(items);
+  listEl.querySelectorAll(".noteAgent").forEach(el=>el.onclick=()=>render(byAgent[el.dataset.k]||[]));
+}
 
 // ---------- управление ----------
 async function ctl(what){ await api("/api/"+what, {method:"POST"}); refreshState(); }

@@ -245,7 +245,7 @@ class TestRequirements(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "static", "index.html"), encoding="utf-8") as f:
             html = f.read()
-        self.assertIn("v2.3", html)
+        self.assertRegex(html, r"v\d+\.\d+")  # версия сборки в шапке (сейчас v3.1)
 
 
 class TestSalvageMessage(unittest.TestCase):
@@ -433,6 +433,71 @@ class TestV23Features(unittest.TestCase):
     def test_salvage_action_type_from_broken(self):
         self.assertEqual(engine.salvage_action_type('{"action":{"type":"sleep"'), "sleep")
         self.assertEqual(engine.salvage_action_type("нет ничего"), "")
+
+
+class V31Tests(unittest.TestCase):
+    def setUp(self):
+        db.init_db()
+
+    def test_notes_badge_endpoints(self):
+        """Бейдж 📁💬: note_add инкрементит unread, /api/notes/read сбрасывает."""
+        from fastapi.testclient import TestClient
+        import app as app_mod
+        c = TestClient(app_mod.app)
+        before = c.get("/api/notes").json()["unread"]
+        db.note_add(999, "Тест", 1, "diary_t.txt", "секретная запись")
+        d = c.get("/api/notes").json()
+        self.assertEqual(d["unread"], before + 1)
+        self.assertTrue(any(i["filename"] == "diary_t.txt" and "секретная" in i["content"] for i in d["items"]))
+        r = c.post("/api/notes/read").json()
+        self.assertTrue(r["ok"])
+        self.assertEqual(c.get("/api/notes").json()["unread"], 0)
+
+    def test_models_yaml_keys_priority(self):
+        """v3.1: ключ из models.yaml приоритетнее заглушки secrets.yaml."""
+        import models as models_mod
+        data = {"presets": {"openrouter": {"base_url": "u", "api_key": "REAL_KEY"}},
+                "models": [], "active_preset": "openrouter"}
+        fake_sec = {"openrouter": {"api_key": "SECRET_YAML_KEY"}}
+        old = models_mod._load_secrets
+        models_mod._load_secrets = lambda: fake_sec
+        try:
+            out = models_mod._apply_secrets(json.loads(json.dumps(data)))
+            self.assertEqual(out["presets"]["openrouter"]["api_key"], "REAL_KEY")
+            # пустое место — подмешивается из secrets
+            data2 = {"presets": {"openrouter": {"base_url": "u", "api_key": ""}},
+                     "models": [], "active_preset": "openrouter"}
+            out2 = models_mod._apply_secrets(json.loads(json.dumps(data2)))
+            self.assertEqual(out2["presets"]["openrouter"]["api_key"], "SECRET_YAML_KEY")
+        finally:
+            models_mod._load_secrets = old
+
+    def test_avatar_set_and_api(self):
+        """Набор p1..p8.png на месте; /api/avatars отдаёт png; создание агента получает портрет."""
+        from fastapi.testclient import TestClient
+        import app as app_mod
+        c = TestClient(app_mod.app)
+        have = [n for n in range(1, 9) if os.path.exists(os.path.join(app_mod.AVATARS_DIR, f"p{n}.png"))]
+        self.assertGreaterEqual(len(have), 8)
+        items = c.get("/api/avatars").json()["items"]
+        self.assertTrue(any(u.endswith(".png") for u in items))
+        r = c.post("/api/agents", json={"name": "АвтоАва", "gender": "м"}).json()
+        aid = r.get("id") or (r.get("agent") or {}).get("id")
+        lst = c.get("/api/agents").json()
+        rows = (lst.get("items") or lst.get("agents") or []) if isinstance(lst, dict) else lst
+        a = next((x for x in rows if x["id"] == aid), None)
+        self.assertIsNotNone(a)
+        self.assertIn("/static/avatars/", a["avatar"])
+        c.delete(f"/api/agents/{aid}")
+
+    def test_ui_v31_badge_markup(self):
+        html = open(os.path.join(os.path.dirname(__file__), "..", "static", "index.html"), encoding="utf-8").read()
+        js = open(os.path.join(os.path.dirname(__file__), "..", "static", "app.js"), encoding="utf-8").read()
+        self.assertIn("v3.1", html)
+        self.assertIn('id="notesBadge"', html)
+        self.assertIn('id="mNotes"', html)
+        self.assertIn("/api/notes", js)
+        self.assertIn("openNotes", js)
 
 
 if __name__ == "__main__":
